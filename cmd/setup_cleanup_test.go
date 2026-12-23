@@ -562,3 +562,32 @@ func TestSetupUnregisteredWorktreeDoesNotRunHooks(t *testing.T) {
 		t.Fatal("setup must not run hooks before validation")
 	}
 }
+
+func TestOutputAndConfigFlagsWorkOnSubcommands(t *testing.T) {
+	repo := initCmdTestRepo(t)
+	t.Chdir(repo)
+	writeWorkieConfig(t, repo, "hooks:\n  post_create:\n    - \"touch default-hook\"\n")
+	custom := filepath.Join(t.TempDir(), "custom.yaml")
+	if err := os.WriteFile(custom, []byte("hooks:\n  post_create:\n    - \"touch custom-hook\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	worktrees := repo + "-worktrees"
+
+	stdout, _, err := runCLI(t, "begin", "feature/after", "--quiet", "--config", custom)
+	if err != nil {
+		t.Fatalf("begin with trailing flags failed: %v", err)
+	}
+	assertNotContains(t, stdout, "Next steps")
+	if _, err := os.Stat(filepath.Join(worktrees, "feature/after", "custom-hook")); err != nil {
+		t.Errorf("--config was not applied: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(worktrees, "feature/after", "default-hook")); !os.IsNotExist(err) {
+		t.Errorf("default config ran despite --config: %v", err)
+	}
+
+	stdout, _, err = runCLI(t, "--verbose", "begin", "feature/before")
+	if err != nil {
+		t.Fatalf("begin with leading flag failed: %v", err)
+	}
+	assertContains(t, stdout, "VERBOSE:")
+}

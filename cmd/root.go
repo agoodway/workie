@@ -211,12 +211,12 @@ func init() {
 	// Add flags
 	rootCmd.Flags().BoolVar(&versionFlag, "version", false, "Show version information and exit")
 	rootCmd.Flags().BoolVarP(&listFlag, "list", "l", false, "List existing worktrees and exit")
-	rootCmd.Flags().StringVarP(&configFile, "config", "c", "", "Path to custom configuration file (default: .workie.yaml or workie.yaml)")
-	rootCmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Enable verbose output with detailed information")
-	rootCmd.Flags().BoolVarP(&quiet, "quiet", "q", false, "Enable quiet mode with minimal output")
+	rootCmd.PersistentFlags().StringVarP(&configFile, "config", "c", "", "Path to custom configuration file (default: .workie.yaml or workie.yaml)")
+	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Enable verbose output with detailed information")
+	rootCmd.PersistentFlags().BoolVarP(&quiet, "quiet", "q", false, "Enable quiet mode with minimal output")
 
 	// Mark config flag as accepting a filename
-	if err := rootCmd.MarkFlagFilename("config", "yaml", "yml"); err != nil {
+	if err := rootCmd.MarkPersistentFlagFilename("config", "yaml", "yml"); err != nil {
 		// This is non-critical, so we just log it
 		fmt.Fprintf(os.Stderr, "Warning: failed to mark config flag as filename: %v\n", err)
 	}

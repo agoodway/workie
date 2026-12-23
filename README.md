@@ -97,10 +97,15 @@ workie init --output custom.yaml # custom filename
 ```bash
 workie --list       # list worktrees
 workie --version    # version info
-workie --config f   # custom config path
-workie --verbose    # verbose output
-workie --quiet      # quiet mode
 ```
+
+These flags also work with every command, such as `workie begin feature/new-ui --quiet`:
+
+| Flag | Description |
+|------|-------------|
+| `-c`, `--config` | Custom config path |
+| `-v`, `--verbose` | Verbose output |
+| `-q`, `--quiet` | Quiet mode |
 
 ## Configuration
 
