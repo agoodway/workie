@@ -29,11 +29,11 @@ jobs:
         mkdir -p dist
         
         # Build for different platforms
-        GOOS=linux GOARCH=amd64 go build -o dist/workie-linux-amd64 ./cmd/workie
-        GOOS=linux GOARCH=arm64 go build -o dist/workie-linux-arm64 ./cmd/workie
-        GOOS=darwin GOARCH=amd64 go build -o dist/workie-darwin-amd64 ./cmd/workie
-        GOOS=darwin GOARCH=arm64 go build -o dist/workie-darwin-arm64 ./cmd/workie
-        GOOS=windows GOARCH=amd64 go build -o dist/workie-windows-amd64.exe ./cmd/workie
+        GOOS=linux GOARCH=amd64 go build -o dist/workie-linux-amd64 .
+        GOOS=linux GOARCH=arm64 go build -o dist/workie-linux-arm64 .
+        GOOS=darwin GOARCH=amd64 go build -o dist/workie-darwin-amd64 .
+        GOOS=darwin GOARCH=arm64 go build -o dist/workie-darwin-arm64 .
+        GOOS=windows GOARCH=amd64 go build -o dist/workie-windows-amd64.exe .
         
         # Create checksums
         cd dist
