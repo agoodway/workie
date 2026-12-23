@@ -11,7 +11,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 BUILD_DATE ?= $(shell date -u +"%Y-%m-%d %H:%M:%S UTC")
 
 # Build flags
-LDFLAGS=-ldflags "-X workie/cmd.Version=$(VERSION) -X workie/cmd.Commit=$(COMMIT) -X 'workie/cmd.BuildDate=$(BUILD_DATE)'"
+LDFLAGS=-ldflags "-X github.com/agoodway/workie/cmd.Version=$(VERSION) -X github.com/agoodway/workie/cmd.Commit=$(COMMIT) -X 'github.com/agoodway/workie/cmd.BuildDate=$(BUILD_DATE)'"
 
 # Default target
 help: ## Show this help message
