@@ -37,10 +37,4 @@ build/
 *.tmp
 *.temp
 
-# Jekyll build files (for GitHub Pages)
-_site/
-.sass-cache/
-.jekyll-cache/
-.jekyll-metadata
-Gemfile.lock
 .todos/

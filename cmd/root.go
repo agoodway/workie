@@ -76,9 +76,6 @@ Configuration example:
   workie setup
   workie cleanup
 
-  # setup-sprite is a different command (sprite.dev VMs, not git worktrees)
-  workie setup-sprite
-
   # Use custom configuration for specific workflows
   workie begin feature/deployment --config .workie-production.yaml
 

@@ -1,6 +1,6 @@
 # Workie
 
-[![Go Version](https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat&logo=go)](https://golang.org/)
+[![Go Version](https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat&logo=go)](https://golang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Go Report Card](https://goreportcard.com/badge/github.com/agoodway/workie)](https://goreportcard.com/report/github.com/agoodway/workie)
 [![GitHub release](https://img.shields.io/github/release/agoodway/workie.svg)](https://github.com/agoodway/workie/releases/latest)
@@ -21,7 +21,7 @@ cd workie
 go build -o workie .
 ```
 
-Requires Go 1.22+.
+Requires Go 1.24+.
 
 ## Commands
 
@@ -48,8 +48,6 @@ workie finish feature/old-branch --force           # skip uncommitted changes ch
 ### `workie setup [branch-name]`
 
 Copy configured files and run `post_create` hooks on an **existing** worktree. Does not run `git worktree add` or create a branch. Use this when another tool (for example Codex) already created the worktree.
-
-This is different from `workie setup-sprite`, which configures sprite.dev VMs.
 
 ```bash
 workie setup feature/foo --source-tree-path /repo --worktree-path /path/to/worktree
@@ -83,15 +81,6 @@ workie cleanup feature/foo --source-tree-path /repo --worktree-path /path/to/wor
 | `--force` | Skip the uncommitted-changes check only (does not remove the worktree) |
 
 If no branch name is given, it is derived from the worktree's checked-out branch (detached HEAD is rejected). If given, `[branch-name]` must match that branch.
-
-### `workie setup-sprite`
-
-Run setup commands on [sprite.dev](https://sprite.dev) VMs.
-
-```bash
-workie setup-sprite
-workie setup-sprite --sprite my-vm --org my-org
-```
 
 ### `workie init`
 
@@ -132,15 +121,6 @@ hooks:
   pre_remove:
     - "npm run cleanup"
   timeout_minutes: 5
-
-# Sprite VM setup
-sprite:
-  name: "my-dev-vm"
-  org: "my-org"
-  pre_setup:
-    - "mkdir -p ~/go/bin"
-  post_setup:
-    - "which td && td --version"
 ```
 
 ## How it works

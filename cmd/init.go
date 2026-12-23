@@ -206,22 +206,6 @@ files_to_copy:
 # - Check file permissions if copies fail
 # - Use 'workie --list' to see all your worktrees
 # - Use 'workie finish <branch>' to clean up test worktrees
-
-# Sprite VM Configuration (Optional)
-# ===================================
-# Configure tools to install on a sprite VM via ` + "`" + `workie setup-sprite` + "`" + `
-
-# sprite:
-#   name: "my-dev-vm"
-#   org: "my-org"
-#   pre_setup:
-#     - "mkdir -p ~/go/bin"
-#     - "echo 'export PATH=$PATH:~/go/bin' >> ~/.bashrc"
-#     - "go install github.com/marcus/td@latest"
-#     - "go install github.com/Fission-AI/OpenSpec@latest"
-#   post_setup:
-#     - "which td && td --version"
-#     - "echo 'Setup complete'"
 `
 }
 

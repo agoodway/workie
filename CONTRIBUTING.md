@@ -1,6 +1,6 @@
 # Contributing to Workie
 
-Thank you for your interest in contributing to Workie! We welcome contributions from the community and are excited to see what you'll bring to this agentic coding assistant CLI.
+Thank you for your interest in contributing to Workie! We welcome contributions from the community and are excited to see what you'll bring to this Git worktree management CLI.
 
 ## Table of Contents
 
@@ -26,7 +26,7 @@ Before you begin contributing, please:
 
 ### Prerequisites
 
-- **Go 1.21+** - [Install Go](https://golang.org/doc/install)
+- **Go 1.24+** - [Install Go](https://golang.org/doc/install)
 - **Git 2.5+** - Required for Git worktree functionality
 - **Make** - For build automation (optional but recommended)
 
@@ -131,10 +131,9 @@ golangci-lint run
 workie/
 ├── cmd/           # Cobra CLI commands
 ├── config/        # Configuration handling
+├── internal/      # Shared test helpers
 ├── manager/       # Core worktree management logic
-├── docs/          # Documentation
-├── examples/      # Example configurations
-└── scripts/       # Build and setup scripts
+└── openspec/      # Change proposals and specs
 ```
 
 ### Code Organization
@@ -378,7 +377,7 @@ What actually happened.
 
 ## Environment
 - OS: [e.g. macOS 13.0, Ubuntu 22.04, Windows 11]
-- Go version: [e.g. 1.21.0]
+- Go version: [e.g. 1.24.2]
 - Workie version: [e.g. 1.0.0]
 - Git version: [e.g. 2.39.0]
 

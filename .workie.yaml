@@ -1,7 +1,0 @@
-hooks:
-  claude_notification:
-    - 'echo "Notification hook executed: $MESSAGE"'
-  
-  system_notifications:
-    enabled: true
-    title: "Workie Test"

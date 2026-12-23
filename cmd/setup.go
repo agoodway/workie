@@ -27,9 +27,7 @@ Paths are taken from --source-tree-path and --worktree-path, falling back to
 CODEX_SOURCE_TREE_PATH and CODEX_WORKTREE_PATH. If no branch name is given, it
 is derived from the branch checked out in the worktree (detached HEAD is
 rejected). If given, the branch name must match the worktree's checked-out
-branch.
-
-This is different from setup-sprite, which configures sprite.dev VMs.`,
+branch.`,
 	Example: `  # Set up an existing worktree with explicit paths
   workie setup feature/foo --source-tree-path /repo --worktree-path /path/to/worktree
 
