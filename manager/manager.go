@@ -577,7 +577,7 @@ func (wm *WorktreeManager) ListWorktrees() error {
 		wm.printf("\n📋 No worktrees found\n")
 		if !wm.Options.Quiet {
 			fmt.Printf("Only the main repository is currently available.\n")
-			fmt.Printf("Create a new worktree with: %s <branch-name>\n", os.Args[0])
+			fmt.Printf("Create a new worktree with: %s begin <branch-name>\n", os.Args[0])
 		}
 		return nil
 	}

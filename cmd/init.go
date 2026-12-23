@@ -78,7 +78,7 @@ func createConfigFile() error {
 		fmt.Printf("  • Edit %s to customize for your project\n", configPath)
 		fmt.Printf("  • Uncomment the files and directories you want to copy\n")
 		fmt.Printf("  • Add project-specific files to the files_to_copy section\n")
-		fmt.Printf("  • Run 'workie your-branch-name' to test the configuration\n")
+		fmt.Printf("  • Run 'workie begin your-branch-name' to test the configuration\n")
 
 		if verbose {
 			fmt.Printf("\n📄 Configuration file created at: %s\n", absPath)
