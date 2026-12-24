@@ -1,0 +1,111 @@
+/// `setup` and `cleanup`: running the hooks on a worktree another tool, such as Codex, manages.
+namespace workie
+
+priv const SOURCE_TREE_VAR: str = "CODEX_SOURCE_TREE_PATH"
+priv const WORKTREE_VAR: str = "CODEX_WORKTREE_PATH"
+
+/// Which worktree the command line named. Empty fields were not given.
+pub struct LinkedArgs {
+    branch: str = "",
+    source_tree: str = "",
+    worktree: str = "",
+}
+
+/// A checked worktree: linked to the workspace's repository, with `branch` checked out.
+priv struct Linked {
+    ws: Workspace,
+    path: str,
+    branch: str,
+}
+
+priv fn flag_or_var(flag: str, name: str) -> str needs { std.sys.Env } {
+    let given = flag.trim()
+    if given != "" { given } else { (std.sys.Env.var(name) ?? "").trim() }
+}
+
+/// `path` with every link resolved. Fails when nothing is there.
+priv fn canonical(path: str) -> str needs { std.sys.Fs } fails { Failure } {
+    if !present(path) { fail Failure { message: "path does not exist: $path" } }
+    try { std.sys.Fs.resolve(path)? } catch { e => fail Failure { message: "$e" } }
+}
+
+/// The canonical directory `git rev-parse flag` names, read in `dir`.
+priv fn git_dir(dir: str, flag: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let shown = rev_parse(dir, [flag.clone()])?
+    canonical(if std.path.is_abs(shown) { shown } else { under(dir, shown) })?
+}
+
+/// Whether `git worktree list` in `repo` names the canonical path `worktree`.
+priv fn is_registered(repo: str, worktree: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let listed = git_isolated(repo, ["worktree", "list", "--porcelain"])?
+    if !succeeded(listed) {
+        fail Failure { message: "failed to list worktrees for $repo: ${listed.stderr.trim()}" }
+    }
+    for line in listed.stdout.split("\n") {
+        let entry = line.strip_prefix("worktree ") ?? ""
+        if entry != "" && (canonical(entry) ?? "") == worktree { return true }
+    }
+    false
+}
+
+/// Finds and checks the worktree to work on. Reads config from the source tree only, never the
+/// working directory, since another tool chose where to run.
+priv fn resolve_linked(out: Output, config_path: str, args: LinkedArgs) -> Linked needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let source = flag_or_var(args.source_tree, SOURCE_TREE_VAR)
+    let given = flag_or_var(args.worktree, WORKTREE_VAR)
+    if source == "" || given == "" {
+        fail Failure { message: "source tree path and worktree path are required: set --source-tree-path and --worktree-path, or environment variables $SOURCE_TREE_VAR and $WORKTREE_VAR" }
+    }
+    let repo = find_repo(source)?
+    let config = load_config(config_path, [repo.path.clone()])?
+    let root = canonical(repo.path)?
+    if canonical(source)? != root {
+        fail Failure { message: "source tree path $source does not match the detected repository root ${repo.path}" }
+    }
+
+    let found = try { stat_target(given)? } catch {
+        e => fail Failure { message: "cannot access worktree path $given: ${e.kind.message()}" },
+    }
+    let .Some(st) = found else { fail Failure { message: "worktree path does not exist: $given" } }
+    if !(st.kind is .Dir) { fail Failure { message: "worktree path is not a directory: $given" } }
+    let path = canonical(given)?
+    if path == root {
+        fail Failure { message: "worktree path $given is the repository root; provide a worktree directory, not the source tree" }
+    }
+    let common = git_dir(path, "--git-common-dir")?
+    if git_dir(path, "--absolute-git-dir")? == common {
+        fail Failure { message: "worktree path $given is the primary working tree; provide a linked worktree directory, not the source tree" }
+    }
+    if git_dir(root, "--git-common-dir")? != common || !is_registered(root, path)? {
+        fail Failure { message: "worktree path $given is not a registered worktree of ${repo.path}" }
+    }
+
+    let head = rev_parse(path, ["--abbrev-ref", "HEAD"])?
+    if head == "" || head == "HEAD" {
+        fail Failure { message: "worktree has a detached HEAD; a branch must be checked out" }
+    }
+    let branch = args.branch.trim()
+    if branch != "" && branch != head {
+        fail Failure { message: "branch name \"$branch\" does not match the worktree's checked-out branch \"$head\"" }
+    }
+    Linked { ws: Workspace { out, repo, config }, path, branch: head }
+}
+
+/// `workie setup`.
+priv fn setup(out: Output, config_path: str, args: LinkedArgs) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    let it = resolve_linked(out, config_path, args)?
+    set_up_worktree(it.ws, it.branch, it.path)
+    print("✅ Set up worktree:\n   Branch: ${it.branch}\n   Path: ${it.path}\n")
+}
+
+/// `workie cleanup`.
+priv fn cleanup(out: Output, config_path: str, args: LinkedArgs, force: bool) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    let it = resolve_linked(out, config_path, args)?
+    prepare_cleanup(it.ws, it.path, force, CleanupWords {
+        running: "🪝 Running pre_remove hooks...",
+        hooks_failed: "⚠️  Warning: Some pre_remove hooks failed",
+        blocked: "cleanup blocked",
+        tips: "  • Commit or stash your changes\n  • Use --force to continue anyway",
+    })?
+    print("✅ Cleaned up worktree:\n   Branch: ${it.branch}\n   Path: ${it.path}\n")
+}

@@ -6,38 +6,61 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: linux-x64, asset: workie-linux-amd64 }
+          - { os: ubuntu-latest, target: linux-arm64, asset: workie-linux-arm64 }
+          - { os: macos-15, target: macos-arm64, asset: workie-darwin-arm64 }
+    runs-on: ${{ matrix.os }}
+
     steps:
     - uses: actions/checkout@v4
       with:
         fetch-depth: 0
 
-    - name: Set up Go
-      uses: actions/setup-go@v4
-      with:
-        go-version: '1.22'
+    # Installs the version that package.blood pins.
+    - uses: anomalyco/blood/.github/actions/setup-blood@0d07ddcf89721ce27cff19f8a346029fc0f28937 # v0.0.22
+
+    - name: Install the arm64 linker
+      if: matrix.target == 'linux-arm64'
+      run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
 
     - name: Run tests
-      run: go test -v ./...
+      run: make test
 
-    - name: Build binaries
+    - name: Build
+      env:
+        # Without this, binaries need a recent CPU.
+        BLOOD_CPU: generic
       run: |
-        mkdir -p dist
-        
-        # Build for different platforms
-        GOOS=linux GOARCH=amd64 go build -o dist/workie-linux-amd64 .
-        GOOS=linux GOARCH=arm64 go build -o dist/workie-linux-arm64 .
-        GOOS=darwin GOARCH=amd64 go build -o dist/workie-darwin-amd64 .
-        GOOS=darwin GOARCH=arm64 go build -o dist/workie-darwin-arm64 .
-        GOOS=windows GOARCH=amd64 go build -o dist/workie-windows-amd64.exe .
-        
-        # Create checksums
-        cd dist
-        sha256sum * > checksums.txt
+        make build TARGET=${{ matrix.target }}
+        mkdir dist
+        cp build/workie dist/${{ matrix.asset }}
+
+    - uses: actions/upload-artifact@v4
+      with:
+        name: ${{ matrix.asset }}
+        path: dist/
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        path: dist
+        merge-multiple: true
+
+    - name: Create checksums
+      run: cd dist && sha256sum * > checksums.txt
 
     - name: Create Release
       uses: softprops/action-gh-release@v1

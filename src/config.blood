@@ -1,0 +1,144 @@
+/// The `.workie.yaml` file.
+namespace workie
+
+priv const CONFIG_NAMES: [str; 2] = [".workie.yaml", "workie.yaml"]
+priv const DEFAULT_TIMEOUT_MINUTES: u64 = 5
+
+@derive(Eq, Show)
+pub struct Config {
+    files_to_copy: Vec<str> = [],
+    post_create: Vec<str> = [],
+    pre_remove: Vec<str> = [],
+    timeout_minutes: u64 = DEFAULT_TIMEOUT_MINUTES,
+    /// The file these settings came from, empty when none was found.
+    loaded_from: str = "",
+}
+
+/// How many merge keys (`<<: *base`) deep a setting is looked for, which ends a cycle of them.
+priv const MAX_MERGES: u64 = 16
+
+/// The value of `key` in `map` or in the maps it merges, the closest first.
+priv fn find_key(doc: yaml.Doc, map: yaml.NodeId, key: str, depth: u64) -> Option<yaml.NodeId> {
+    if doc.get(map, key) is .Some(id) { return .Some(id) }
+    if depth == 0 { return .None }
+    let .Some(raw) = doc.get(map, "<<") else { return .None }
+    let .Some(merged) = doc.resolve(raw) else { return .None }
+    if doc.kind(merged) is .Map { return find_key(doc, merged, key, depth - 1) }
+    if !(doc.kind(merged) is .Seq) { return .None }
+    let next = doc.first_child(merged)
+    while next is .Some(item) {
+        if doc.resolve(item) is .Some(id) && doc.kind(id) is .Map {
+            if find_key(doc, id, key, depth - 1) is .Some(found) { return .Some(found) }
+        }
+        next = doc.next_child(merged, item)
+    }
+    .None
+}
+
+/// The value of `key`, with aliases followed and null read as absent.
+priv fn setting(doc: yaml.Doc, map: yaml.NodeId, key: str) -> Option<yaml.NodeId> {
+    let .Some(raw) = find_key(doc, map, key, MAX_MERGES) else { return .None }
+    let .Some(id) = doc.resolve(raw) else { return .None }
+    if doc.is_null(id) { .None } else { .Some(id) }
+}
+
+priv fn strings(doc: yaml.Doc, map: yaml.NodeId, key: str) -> Vec<str> fails { Failure } {
+    let out: Vec<str> = []
+    let .Some(list) = setting(doc, map, key) else { return out }
+    if !(doc.kind(list) is .Seq) { fail Failure { message: "$key must be a list" } }
+    let next = doc.first_child(list)
+    while next is .Some(item) {
+        let .Some(id) = doc.resolve(item) else { fail Failure { message: "$key has an unknown alias" } }
+        if !(doc.kind(id) is .Scalar) { fail Failure { message: "every entry in $key must be text" } }
+        if !doc.is_null(id) { out.push(doc.as_str(id) ?? "") }
+        next = doc.next_child(list, item)
+    }
+    out
+}
+
+/// Reads the settings in `text`. Unknown keys are ignored.
+priv fn parse_config(text: str) -> Config fails { Failure } {
+    let options = yaml.Options { allow_duplicate_keys: false, validate_aliases: true, ..yaml.Options.default() }
+    let doc = try { yaml.parse_all_with(text, options)? } catch {
+        e => fail Failure { message: "line ${e.line}, column ${e.col}: ${e.msg}" },
+    }
+    let config = Config {}
+    let .Some(root) = doc.doc_root(0) else { return config }
+    if doc.is_null(root) { return config }
+    if !(doc.kind(root) is .Map) { fail Failure { message: "the file must hold settings such as files_to_copy:" } }
+    config.files_to_copy = strings(doc, root, "files_to_copy")?
+    if setting(doc, root, "hooks") is .Some(hooks) {
+        if !(doc.kind(hooks) is .Map) { fail Failure { message: "hooks must hold post_create, pre_remove or timeout_minutes" } }
+        config.post_create = strings(doc, hooks, "post_create")?
+        config.pre_remove = strings(doc, hooks, "pre_remove")?
+        if setting(doc, hooks, "timeout_minutes") is .Some(id) {
+            let .Some(minutes) = doc.as_i64(id) else { fail Failure { message: "timeout_minutes must be a whole number" } }
+            if minutes > 0 { config.timeout_minutes = minutes.to_u64() }
+        }
+    }
+    config
+}
+
+/// Loads the settings in the file at `path`.
+priv fn read_config(path: str) -> Config needs { std.sys.Fs } fails { Failure } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => fail Failure {
+            message: """
+                configuration file access error: failed to read config file $path: ${kind.message()}
+
+                To fix this:
+                  • Check file permissions (should be readable)
+                  • Ensure the file is not corrupted
+                  • Verify the file path is accessible
+                """,
+        },
+        std.Malformed { .. } => fail syntax_failure(path, "the file is not UTF-8 text"),
+    }
+    let config = try { parse_config(text)? } catch { e => fail syntax_failure(path, e.message) }
+    config.loaded_from = path.clone()
+    config
+}
+
+priv fn syntax_failure(path: str, why: str) -> Failure {
+    Failure {
+        message: """
+            configuration file syntax error: failed to parse YAML from $path: $why
+
+            To fix this:
+              • Check YAML syntax and indentation
+              • Ensure the file uses proper YAML format
+              • Example valid config:
+                files_to_copy:
+                  - .env.example
+                  - config/
+                  - scripts/setup.sh
+            """,
+    }
+}
+
+/// Loads `custom` when given, else the first config file in `dirs`, else the defaults.
+priv fn load_config(custom: str, dirs: Vec<str>) -> Config needs { std.sys.Fs } fails { Failure } {
+    if custom != "" {
+        let path = absolute(custom) ?? custom.clone()
+        if !present(path) {
+            fail Failure {
+                message: """
+                    configuration file error: custom config file not found: $path
+
+                    To fix this:
+                      • Check that the file path is correct
+                      • Use --config flag with a valid YAML file
+                      • Or remove the --config flag to use default configuration
+                    """,
+            }
+        }
+        return read_config(path)?
+    }
+    for dir in dirs {
+        for name in CONFIG_NAMES {
+            let path = under(dir, name)
+            if present(path) { return read_config(path)? }
+        }
+    }
+    Config {}
+}

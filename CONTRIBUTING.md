@@ -26,7 +26,8 @@ Before you begin contributing, please:
 
 ### Prerequisites
 
-- **Go 1.24+** - [Install Go](https://golang.org/doc/install)
+- **Blood 0.0.22** - [Install Blood](https://github.com/anomalyco/blood#get-started); `package.blood` pins the version
+- **Clang 16+** - On macOS, the Xcode Command Line Tools
 - **Git 2.5+** - Required for Git worktree functionality
 - **Make** - For build automation (optional but recommended)
 
@@ -47,7 +48,7 @@ Before you begin contributing, please:
    ```bash
    make deps
    # or manually:
-   go mod download && go mod tidy
+   blood pkg fetch
    ```
 
 4. **Verify your setup:**
@@ -90,171 +91,51 @@ Before you begin contributing, please:
 - `make build` - Build the binary for your platform
 - `make test` - Run all tests
 - `make clean` - Clean build artifacts
-- `make deps` - Download and tidy dependencies
-- `make build-all` - Cross-platform builds
+- `make deps` - Download dependencies
+- `make check` - Check types, ownership and lints
+- `make install` - Install the binary to `~/.local/bin`
 - `make version` - Show version information
 
 ## Code Style Guidelines
 
-We follow Go best practices and maintain consistency across the codebase.
-
-### Go Standards
-
-- **Follow [Effective Go](https://golang.org/doc/effective_go.html)** guidelines
-- **Use `gofmt`** to format your code automatically
-- **Run `go vet`** to catch common mistakes
-- **Follow the [Go Code Review Comments](https://github.com/golang/go/wiki/CodeReviewComments)**
-
-### Code Formatting
-
-```bash
-# Format your code (required before committing)
-go fmt ./...
-
-# Run static analysis
-go vet ./...
-
-# Optional: Use golangci-lint for comprehensive linting
-golangci-lint run
-```
-
-### Naming Conventions
-
-- **Packages:** Short, lowercase, single words (e.g., `manager`, `config`)
-- **Functions:** CamelCase for exported, camelCase for private
-- **Variables:** Descriptive names, avoid abbreviations unless obvious
-- **Constants:** CamelCase or ALL_CAPS for package-level constants
+Follow Blood's own guides, which the compiler prints offline: `blood guide style` and `blood guide naming`. Run `make check` before committing; it must report no lint findings.
 
 ### Project Structure
 
 ```
 workie/
-├── cmd/           # Cobra CLI commands
-├── config/        # Configuration handling
-├── internal/      # Shared test helpers
-├── manager/       # Core worktree management logic
-└── openspec/      # Change proposals and specs
+├── package.blood        # Manifest: dependencies and pinned Blood version
+├── src/
+│   ├── main.blood       # Command line and dispatch
+│   ├── worktree.blood   # begin and --list
+│   ├── finish.blood     # finish, and the checks it shares with cleanup
+│   ├── linked.blood     # setup and cleanup
+│   ├── init.blood       # init and the starter config
+│   ├── config.blood     # Reading .workie.yaml
+│   ├── files.blood      # Copying files into worktrees
+│   ├── hooks.blood      # Running hooks
+│   └── *_tests.blood    # Tests
+└── openspec/            # Change proposals and specs
 ```
-
-### Code Organization
-
-- Keep functions focused and single-purpose
-- Group related functionality into packages
-- Use interfaces for testability
-- Add meaningful comments for exported functions
-- Include examples in documentation comments when helpful
 
 ### Error Handling
 
-- Use Go's standard error handling patterns
-- Provide meaningful error messages
-- Wrap errors with context using `fmt.Errorf("context: %w", err)`
-- Don't panic unless absolutely necessary (program cannot continue)
-
-### Example Code Style
-
-```go
-// ConfigManager handles worktree configuration operations.
-type ConfigManager struct {
-    configPath string
-    logger     Logger
-}
-
-// NewConfigManager creates a new configuration manager.
-func NewConfigManager(configPath string, logger Logger) (*ConfigManager, error) {
-    if configPath == "" {
-        return nil, fmt.Errorf("config path cannot be empty")
-    }
-    
-    return &ConfigManager{
-        configPath: configPath,
-        logger:     logger,
-    }, nil
-}
-
-// LoadConfig reads and parses the configuration file.
-func (cm *ConfigManager) LoadConfig() (*Config, error) {
-    data, err := os.ReadFile(cm.configPath)
-    if err != nil {
-        return nil, fmt.Errorf("failed to read config file %s: %w", cm.configPath, err)
-    }
-    
-    var config Config
-    if err := yaml.Unmarshal(data, &config); err != nil {
-        return nil, fmt.Errorf("failed to parse config file: %w", err)
-    }
-    
-    return &config, nil
-}
-```
+- Fail with `Failure` and a message that tells the person what to do next
+- Report a failed file copy or hook and carry on; it must not stop the command
 
 ## Running Tests
 
-We use Go's built-in testing framework. All contributions should include appropriate tests.
-
-### Running Tests
+All contributions should include appropriate tests.
 
 ```bash
 # Run all tests
 make test
 
-# Run tests with verbose output
-go test -v ./...
-
-# Run tests with coverage
-go test -cover ./...
-
-# Run tests in a specific package
-go test ./config
-
-# Run a specific test
-go test -run TestConfigLoad ./config
+# Run the tests whose names contain a word
+blood test -k finish
 ```
 
-### Test Structure
-
-- Place test files alongside the code they test (e.g., `config_test.go`)
-- Use table-driven tests for multiple test cases
-- Test both success and error scenarios
-- Use meaningful test names that describe what they're testing
-
-### Example Test
-
-```go
-func TestConfigLoad(t *testing.T) {
-    tests := []struct {
-        name        string
-        configData  string
-        expectError bool
-    }{
-        {
-            name: "valid config",
-            configData: `files_to_copy:
-  - .env.example
-  - scripts/`,
-            expectError: false,
-        },
-        {
-            name:        "invalid yaml",
-            configData:  `invalid: yaml: content:`,
-            expectError: true,
-        },
-    }
-    
-    for _, tt := range tests {
-        t.Run(tt.name, func(t *testing.T) {
-            // Test implementation
-        })
-    }
-}
-```
-
-### Test Coverage
-
-- Aim for at least 80% test coverage for new code
-- Focus on testing public APIs and error conditions
-- Mock external dependencies (file system, git commands)
-- Include integration tests for CLI commands
+Most tests in `src/workie_tests.blood` run a whole command against a real Git repository in a temporary directory. Prefer that over testing a helper, and check what the command did to the files and to Git.
 
 ## Pull Request Process
 
@@ -279,16 +160,15 @@ func TestConfigLoad(t *testing.T) {
    make build
    ```
 
-4. **Ensure your code is formatted:**
+4. **Check and lint your code:**
    ```bash
-   go fmt ./...
-   go vet ./...
+   make check
    ```
 
 ### PR Requirements
 
 - ✅ **Tests pass** - All existing and new tests must pass
-- ✅ **Code formatted** - Run `go fmt` and `go vet`
+- ✅ **Checks pass** - Run `make check`
 - ✅ **Documentation updated** - Update README.md if needed
 - ✅ **Tests included** - New features must include tests
 - ✅ **Commit messages** - Use conventional commit format
@@ -321,7 +201,7 @@ feat(manager): add support for nested worktree directories
 
 fix(config): handle missing configuration files gracefully
 
-docs: update installation instructions for Windows users
+docs: update installation instructions
 
 test(config): add tests for YAML parsing edge cases
 ```
@@ -376,8 +256,7 @@ What you expected to happen.
 What actually happened.
 
 ## Environment
-- OS: [e.g. macOS 13.0, Ubuntu 22.04, Windows 11]
-- Go version: [e.g. 1.24.2]
+- OS: [e.g. macOS 15.0, Ubuntu 22.04]
 - Workie version: [e.g. 1.0.0]
 - Git version: [e.g. 2.39.0]
 
@@ -459,17 +338,14 @@ Report any incidents to the project maintainers. All complaints will be reviewed
 
 ### Learning Resources
 
-- [Go Documentation](https://golang.org/doc/)
-- [Cobra CLI Documentation](https://cobra.dev/)
+- [Blood Guide](https://github.com/anomalyco/blood/blob/dev/docs/guide/README.md)
 - [Git Worktree Documentation](https://git-scm.com/docs/git-worktree)
 - [YAML Specification](https://yaml.org/spec/)
 
 ### Development Tools
 
-- **Recommended IDEs:** VS Code with Go extension, GoLand, Vim with vim-go
-- **Linting:** [golangci-lint](https://golangci-lint.run/)
-- **Testing:** Built-in Go testing, [Testify](https://github.com/stretchr/testify) for assertions
-- **Documentation:** [godoc](https://pkg.go.dev/golang.org/x/tools/cmd/godoc)
+- **Editor support:** `blood lsp` starts the language server
+- **Coding agents:** Blood has [instructions for agents](https://github.com/anomalyco/blood/blob/dev/skills/blood/SKILL.md)
 
 ### Communication
 

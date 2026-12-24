@@ -1,0 +1,332 @@
+/// Whole commands run against real Git repositories.
+namespace workie
+
+/// What a command printed, then its error if it failed.
+priv struct Ran {
+    ok: bool,
+    text: str,
+}
+
+/// Runs the command line `words` for the repository that holds `dir`.
+priv fn workie(dir: str, words: Vec<str>) -> Ran needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    provide { std.sys.Stdio.Capture } {
+        let error: str = try {
+            run(cli.parse<Args>(words)?, dir)?
+            ""
+        } catch {
+            Failure { message } => message,
+            cli.Usage { message, .. } => message,
+        }
+        let printed = std.sys.Stdio.Capture.stdout_text() ?? ""
+        Ran { ok: error == "", text: "$printed$error" }
+    }
+}
+
+priv fn git_ok(dir: str, line: str) -> str needs { std.sys.Process } {
+    let out = git(dir, line.split(" ")) ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "" }
+    assert succeeded(out)
+    out.stdout.trim()
+}
+
+/// A repository with one commit at `<temp>/repo`. Returns `<temp>`.
+priv fn new_repo() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let temp = std.r#test.TempDir.with_prefix("workie")?
+    let base = std.sys.Fs.resolve(std.r#test.TempDir.keep(move temp))?
+    let repo = "$base/repo"
+    std.sys.Fs.make_dir_all("$repo/sub")?
+    let _ = git_ok(repo, "init -q -b main")
+    let _ = git_ok(repo, "config user.email test@example.com")
+    let _ = git_ok(repo, "config user.name Test")
+    let _ = git_ok(repo, "config commit.gpgsign false")
+    write_file("$repo/README.md", "test\n")?
+    let _ = git_ok(repo, "add README.md")
+    let _ = git_ok(repo, "commit -q -m initial")
+    base
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "<missing>" }
+
+priv fn mode(path: str) -> u16 needs { std.sys.Fs } {
+    match stat_target(path) ?? .None { .Some(st) => st.mode & 0o777, .None => 0 }
+}
+
+/// The worktrees and branches Git knows, to show a command left them alone.
+priv fn git_state(repo: str) -> str needs { std.sys.Process } {
+    "${git_ok(repo, "worktree list --porcelain")}\n${git_ok(repo, "branch --list")}"
+}
+
+test "begin creates the worktree, copies files and runs every hook in order" {
+    provide { std.sys.Host } {
+        let base = new_repo()?
+        write_file("$base/repo/.env", "KEY=1\n")?
+        write_file("$base/repo/.workie.yaml", "files_to_copy: [missing, .env]\nhooks:\n  post_create: ['echo one >> log', 'false', 'echo three >> log']\n")?
+        let ran = workie("$base/repo/sub", ["begin", "feature/a"])
+        let tree = "$base/repo-worktrees/feature/a"
+        assert ran.ok
+        assert git_ok(tree, "rev-parse --abbrev-ref HEAD") == "feature/a"
+        assert read("$tree/.env") == "KEY=1\n"
+        assert read("$tree/log") == "one\nthree\n"
+        assert ran.text.contains("Source file/directory not found: missing")
+        assert ran.text.contains("mixed results")
+        assert ran.text.contains("Successfully created worktree") && ran.text.contains("Path: $tree")
+        std.sys.Fs.remove_tree(base)?
+    }
+}
+
+test "begin still succeeds when every hook fails" {
+    provide { std.sys.Host } {
+        let base = new_repo()?
+        write_file("$base/repo/.workie.yaml", "hooks: {post_create: ['false', no-such-command]}")?
+        let ran = workie("$base/repo", ["begin", "a"])
+        assert ran.ok && ran.text.contains("Some post_create hooks failed") && ran.text.contains("Command not found")
+        std.sys.Fs.remove_tree(base)?
+    }
+}
+
+test "begin reuses its own worktree without running hooks again" {
+    provide { std.sys.Host } {
+        let base = new_repo()?
+        write_file("$base/repo/.workie.yaml", "hooks: {post_create: ['echo ran >> log']}")?
+        assert workie("$base/repo", ["begin", "a"]).ok
+        let again = workie("$base/repo", ["begin", "a"])
+        assert again.ok && again.text.contains("Reusing existing worktree")
+        assert read("$base/repo-worktrees/a/log") == "ran\n"
+        std.sys.Fs.remove_tree(base)?
+    }
+}
+
+test "begin refuses names in use and names Git can't take" {
+    provide { std.sys.Host } {
+        let base = new_repo()?
+        let repo = "$base/repo"
+        let _ = git_ok(repo, "branch local")
+        let _ = git_ok(repo, "update-ref refs/remotes/origin/remote HEAD")
+        std.sys.Fs.make_dir_all("$base/repo-worktrees/plain")?
+        for name in ["local", "remote"] {
+            let ran = workie(repo, ["begin", name.clone()])
+            assert !ran.ok && ran.text.contains("branch '$name' already exists")
+        }
+        for name in ["plain", " ", "a b", "a~b", "a\\b", "a..b"] {
+            assert !workie(repo, ["begin", name.clone()]).ok
+        }
+        assert git_ok(repo, "worktree list").split("\n").len() == 1
+        let outside = workie(base, ["begin", "a"])
+        assert !outside.ok && outside.text.contains("not in a git repository")
+        std.sys.Fs.remove_tree(base)?
+    }
+}
+
+test "global flags work before and after the command" {
+    provide { std.sys.Host } {
+        let base = new_repo()?
+        write_file("$base/repo/.workie.yaml", "hooks: {post_create: [touch default-hook]}")?
+        write_file("$base/custom.yaml", "hooks: {post_create: [touch custom-hook]}")?
+        let after = workie("$base/repo", ["begin", "after", "--quiet", "--config", "$base/custom.yaml"])
+        assert after.ok && !after.text.contains("Next steps")
+        assert present("$base/repo-worktrees/after/custom-hook") && !present("$base/repo-worktrees/after/default-hook")
+        assert workie("$base/repo", ["--verbose", "begin", "before"]).text.contains("VERBOSE:")
+        std.sys.Fs.remove_tree(base)?
+    }
+}
+
+test "copies keep permissions, follow links and replace what the worktree had" {
+    provide { std.sys.Host } {
+        let base = new_repo()?
+        let repo = "$base/repo"
+        write_file("$repo/.gitignore", "secret\nlink\ntool\n")?
+        std.sys.Fs.create_dir_mode("$repo/secret", 0o700)?
+        std.sys.Fs.write("$repo/secret/key", std.bytes.of_str("k"))?
+        std.sys.Fs.symlink("README.md", "$repo/link")?
+        let tool = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$repo/tool"), .CreateNew, 0o755)?
+        std.sys.Fs.close(move tool)?
+        write_file("$repo/README.md", "changed\n")?
+        write_file("$repo/.workie.yaml", "files_to_copy: [secret/, link, tool, README.md]")?
+        assert workie(repo, ["begin", "a"]).ok
+        let tree = "$base/repo-worktrees/a"
+        assert mode("$tree/secret") == 0o700 && mode("$tree/secret/key") == 0o600 && mode("$tree/tool") == 0o755
+        assert read("$tree/secret/key") == "k" && read("$tree/link") == "changed\n" && read("$tree/README.md") == "changed\n"
+        std.sys.Fs.remove_tree(base)?
+    }
+}
+
+test "finish removes the worktree and keeps the branch, whatever the hooks do" {
+    provide { std.sys.Host } {
+        let base = new_repo()?
+        write_file("$base/repo/.workie.yaml", "hooks: {pre_remove: ['pwd > $base/ran; false']}")?
+        assert workie("$base/repo", ["begin", "feature/a"]).ok
+        let ran = workie("$base/repo", ["finish", "feature/a"])
+        assert ran.ok && ran.text.contains("worktree removal will continue")
+        assert read("$base/ran") == "$base/repo-worktrees/feature/a\n"
+        assert !present("$base/repo-worktrees/feature/a")
+        assert git_ok("$base/repo", "branch --list feature/a") != ""
+        std.sys.Fs.remove_tree(base)?
+    }
+}
+
+test "finish refuses uncommitted changes without --force" {
+    provide { std.sys.Host } {
+        let base = new_repo()?
+        assert workie("$base/repo", ["begin", "a"]).ok
+        write_file("$base/repo-worktrees/a/new", "work")?
+        let refused = workie("$base/repo", ["finish", "a"])
+        assert !refused.ok && refused.text.contains("worktree removal blocked") && refused.text.contains("will lose uncommitted changes")
+        assert read("$base/repo-worktrees/a/new") == "work"
+        assert workie("$base/repo", ["finish", "a", "--force"]).ok
+        assert !present("$base/repo-worktrees/a")
+        std.sys.Fs.remove_tree(base)?
+    }
+}
+
+test "finish --prune-branch deletes unmerged work only with --force" {
+    provide { std.sys.Host } {
+        let base = new_repo()?
+        let repo = "$base/repo"
+        for name in ["merged", "kept", "forced"] {
+            assert workie(repo, ["begin", name.clone()]).ok
+            if name != "merged" { let _ = git_ok("$base/repo-worktrees/$name", "commit -q --allow-empty -m work") }
+        }
+        assert workie(repo, ["finish", "merged", "-p"]).ok
+        assert workie(repo, ["finish", "kept", "-p"]).text.contains("not fully merged")
+        assert workie(repo, ["finish", "forced", "-pf"]).ok
+        assert git_ok(repo, "branch --format %(refname:short)") == "kept\nmain"
+        std.sys.Fs.remove_tree(base)?
+    }
+}
+
+test "finish never leaves the worktrees directory for an absolute name" {
+    provide { std.sys.Host } {
+        let base = new_repo()?
+        std.sys.Fs.make_dir_all("$base/victim")?
+        assert !workie("$base/repo", ["finish", "$base/victim", "--force"]).ok
+        assert present("$base/victim")
+        std.sys.Fs.remove_tree(base)?
+    }
+}
+
+test "setup copies and runs hooks on an existing worktree and changes nothing in Git" {
+    provide { std.sys.Host } {
+        let base = new_repo()?
+        let repo = "$base/repo"
+        write_file("$repo/.env", "new\n")?
+        write_file("$repo/.workie.yaml", "files_to_copy: [.env]\nhooks: {post_create: ['echo ran >> log']}")?
+        let _ = git_ok(repo, "worktree add -q -b feature/x ../wt")
+        write_file("$base/wt/.env", "old\n")?
+        std.sys.Fs.symlink("$base/wt", "$base/link")?
+        let before = git_state(repo)
+        let ran = workie(base, ["setup", "feature/x", "--source-tree-path", repo.clone(), "--worktree-path", "$base/link"])
+        assert ran.ok && ran.text.contains("Branch: feature/x\n   Path: $base/wt\n") && !ran.text.contains("created worktree")
+        assert read("$base/wt/.env") == "new\n" && read("$base/wt/log") == "ran\n"
+        assert git_state(repo) == before && !present("$base/repo-worktrees")
+        std.sys.Fs.remove_tree(base)?
+    }
+}
+
+test "setup and cleanup read the Codex variables, and flags win over them" {
+    provide { std.sys.Host } {
+        let base = new_repo()?
+        let repo = "$base/repo"
+        write_file("$repo/.workie.yaml", "hooks: {post_create: [touch set-up], pre_remove: ['pwd > $base/cleaned']}")?
+        let _ = git_ok(repo, "worktree add -q -b from-env ../env")
+        let _ = git_ok(repo, "worktree add -q -b from-flag ../flag")
+        let path = std.sys.Env.var("PATH") ?? ""
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("PATH", path)
+            for name in ["setup", "cleanup"] {
+                let ran = workie(base, [name.clone()])
+                assert !ran.ok && ran.text.contains("--source-tree-path") && ran.text.contains("CODEX_WORKTREE_PATH")
+            }
+            std.sys.Env.Test.set("CODEX_SOURCE_TREE_PATH", repo)
+            std.sys.Env.Test.set("CODEX_WORKTREE_PATH", "$base/env")
+            assert workie(base, ["setup", "--worktree-path", "$base/flag"]).ok
+            assert present("$base/flag/set-up") && !present("$base/env/set-up")
+            assert workie(base, ["setup"]).ok && present("$base/env/set-up")
+            assert workie(base, ["cleanup", "--force"]).ok && read("$base/cleaned") == "$base/env\n"
+        }
+        std.sys.Fs.remove_tree(base)?
+    }
+}
+
+test "setup checks the worktree before running any hook" {
+    provide { std.sys.Host } {
+        let base = new_repo()?
+        let repo = "$base/repo"
+        write_file("$repo/.workie.yaml", "hooks: {post_create: ['touch $base/ran']}")?
+        let _ = git_ok(repo, "worktree add -q -b linked ../wt")
+        let _ = git_ok(repo, "worktree add -q --detach ../detached")
+        std.sys.Fs.make_dir_all("$base/plain")?
+        let other = new_repo()?
+        let _ = git_ok("$other/repo", "worktree add -q -b other ../wt")
+        let cases: Vec<(str, str, str, str)> = [
+            (repo.clone(), "$base/missing", "", "does not exist"),
+            (repo.clone(), "$repo/README.md", "", "not a directory"),
+            (repo.clone(), "$base/plain", "", "not a git repository"),
+            (repo.clone(), repo.clone(), "", "repository root"),
+            ("$base/wt", repo.clone(), "", "primary working tree"),
+            ("$repo/sub", "$base/wt", "", "does not match the detected repository root"),
+            (repo.clone(), "$other/wt", "", "not a registered worktree"),
+            (repo.clone(), "$base/detached", "", "detached HEAD"),
+            (repo.clone(), "$base/detached", "HEAD", "detached HEAD"),
+            (repo.clone(), "$base/wt", "another", "does not match the worktree's checked-out branch"),
+        ]
+        for (source, worktree, branch, want) in cases {
+            let ran = workie(base, ["setup", "--source-tree-path", source.clone(), "--worktree-path", worktree.clone(), "--", branch.clone()])
+            assert !ran.ok && ran.text.contains(want)
+        }
+        assert !present("$base/ran")
+        std.sys.Fs.remove_tree(base)?
+        std.sys.Fs.remove_tree(other)?
+    }
+}
+
+test "cleanup runs hooks before the dirty check and never removes anything" {
+    provide { std.sys.Host } {
+        let base = new_repo()?
+        let repo = "$base/repo"
+        write_file("$repo/.workie.yaml", "hooks: {pre_remove: ['echo ran >> $base/log']}")?
+        let _ = git_ok(repo, "worktree add -q -b x ../wt")
+        write_file("$base/wt/new", "work")?
+        let before = git_state(repo)
+        let refused = workie(base, ["cleanup", "--source-tree-path", repo.clone(), "--worktree-path", "$base/wt"])
+        assert !refused.ok && refused.text.contains("cleanup blocked: worktree has uncommitted changes") && !refused.text.contains("removal")
+        let forced = workie(base, ["cleanup", "--source-tree-path", repo.clone(), "--worktree-path", "$base/wt", "--force"])
+        assert forced.ok && read("$base/log") == "ran\nran\n"
+        assert git_state(repo) == before && read("$base/wt/new") == "work"
+        std.sys.Fs.remove_tree(base)?
+    }
+}
+
+test "a hook past its limit is stopped and keeps what it said" {
+    provide { std.sys.Host } {
+        let r = run_hook(1, "echo partial >&2; sleep 30; true", "/", 300_000_000)
+        assert r.end is .TimedOut && r.stderr == "partial"
+    }
+}
+
+test "hooks use the shell only for shell syntax" {
+    assert hook_command("npm  run build").args == ["run", "build"]
+    assert hook_command("a && b").args == ["-c", "a && b"]
+    assert hook_command("rm *.tmp").program == "sh"
+}
+
+test "init writes a readable file and overwrites only with --force" {
+    provide { std.sys.Host } {
+        let base = new_repo()?
+        let file = "$base/custom.yaml"
+        assert workie(base, ["init", "--output", file.clone()]).ok
+        assert read(file) == STARTER_CONFIG && mode(file) & 0o444 == 0o444
+        write_file(file, "mine")?
+        let refused = workie(base, ["init", "-o", file.clone()])
+        assert !refused.ok && refused.text.contains("already exists") && read(file) == "mine"
+        assert workie(base, ["init", "-o", file.clone(), "-f"]).ok && read(file) == STARTER_CONFIG
+        std.sys.Fs.remove_tree(base)?
+    }
+}
+
+test "commands refuse flags that belong to another command" {
+    provide { std.sys.Host } {
+        let lines: Vec<Vec<str>> = [["cleanup", "--prune-branch"], ["begin", "--list"], ["begin", "--version"], ["--verbose", "--quiet"]]
+        for words in lines {
+            assert !workie("", words).ok
+        }
+    }
+}

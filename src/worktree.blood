@@ -1,0 +1,244 @@
+/// Finding the repository, and creating and listing its worktrees.
+namespace workie
+
+@derive(Eq, Show)
+pub struct Repo {
+    path: str,
+    name: str,
+    /// `<repo>-worktrees`, beside the repository.
+    worktrees_dir: str,
+}
+
+/// What every command works with: the repository, its settings and how much to print.
+pub struct Workspace {
+    out: Output,
+    repo: Repo,
+    config: Config,
+}
+
+/// Finds the repository that holds `dir`, or the working directory when `dir` is empty.
+priv fn find_repo(dir: str) -> Repo needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    if std.sys.which("git", .BinaryOnly) is .None {
+        fail Failure { message: "git command not found: Please install git and ensure it's in your PATH" }
+    }
+    let shown = git(dir, ["rev-parse", "--show-toplevel"])?
+    if !succeeded(shown) {
+        if shown.stderr.contains("not a git repository") {
+            fail Failure { message: "not in a git repository: Please run this command from within a git repository" }
+        }
+        fail Failure { message: "git command failed: ${shown.stderr}" }
+    }
+    let path = shown.stdout.trim()
+    let name = std.path.file_name(path) ?? ""
+    if name == "" {
+        fail Failure { message: "could not determine repository name from path: $path" }
+    }
+    let worktrees_dir = under(path, "../$name-worktrees")
+    Repo { path, name, worktrees_dir }
+}
+
+/// The repository's own config directory first, then the working directory.
+priv fn config_dirs(repo: Repo) -> Vec<str> needs { std.sys.Fs } {
+    [repo.path.clone(), working_dir() ?? repo.path.clone()]
+}
+
+/// The workspace around `dir`.
+priv fn open_workspace(out: Output, config_path: str, dir: str) -> Workspace needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failure } {
+    let repo = find_repo(dir)?
+    let config = load_config(config_path, config_dirs(repo))?
+    Workspace { out, repo, config }
+}
+
+/// `feature/work-20260102-150405` in local time.
+priv fn generated_branch() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let local = std.time.local(now) ?? std.time.at_offset(now, 0)
+    "feature/work-${std.time.format_civil(local, "%Y%m%d-%H%M%S")}"
+}
+
+/// `workie begin`, for the repository that holds `dir`.
+priv fn begin(out: Output, config_path: str, dir: str, branch: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    out.say("🌳 Workie\n")
+    out.say("==============================================\n")
+    let repo = find_repo(dir)?
+    out.say("✓ Detected git repository: ${repo.path}\n")
+    out.detail("✓ Repository name: ${repo.name}\n")
+    out.detail("✓ Parent directory: ${std.path.parent(repo.path) ?? "/"}\n")
+    out.say("✓ Worktrees directory: ${repo.worktrees_dir}\n")
+
+    let config = load_config(config_path, config_dirs(repo))?
+    if config.loaded_from == "" {
+        out.say("✓ No configuration file found - using default settings\n")
+    } else {
+        out.say("✓ Loaded configuration from: ${config.loaded_from}\n")
+        let n = config.files_to_copy.len()
+        if n > 0 { out.say("✓ Files to copy: $n entries\n") }
+    }
+    let ws = Workspace { out, repo, config }
+    make_worktrees_dir(ws)?
+    let name = branch.clone()
+    if name == "" {
+        name = generated_branch()
+        out.say("🔄 Auto-generated branch name: $name\n")
+    }
+    create_worktree(ws, name)?
+    list_worktrees(ws.out, ws.repo)?
+}
+
+priv fn make_worktrees_dir(ws: Workspace) needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    let dir = ws.repo.worktrees_dir.clone()
+    if (stat_target(dir) ?? .None) is .Some(st) {
+        if !(st.kind is .Dir) {
+            fail Failure {
+                message: """
+                    worktrees path already exists but is not a directory: $dir
+
+                    To fix this:
+                      • Remove the file at this path
+                      • Or choose a different location for worktrees
+                    """,
+            }
+        }
+        ws.out.say("✓ Using existing worktrees directory: $dir\n")
+        return
+    }
+    try { std.sys.Fs.make_dir_all(dir)? } catch {
+        e => fail Failure {
+            message: """
+                failed to create worktrees directory $dir: ${e.kind.message()}
+
+                To fix this:
+                  • Check that you can write to: ${std.path.parent(dir) ?? "/"}
+                  • Check available disk space
+                """,
+        },
+    }
+    ws.out.say("✓ Created worktrees directory: $dir\n")
+}
+
+/// Creates the worktree for `branch` and sets it up, or reuses the one already there.
+priv fn create_worktree(ws: Workspace, branch: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    let out = ws.out
+    if branch.trim() == "" { fail Failure { message: "branch name cannot be empty" } }
+    let banned: str = " \t\n\r~^:?*[\\@{}"
+    if branch.find_byte_from(0, { b => b < 128 && banned.contains(std.text.from_scalar(b.to_u32())) }).is_some() {
+        fail Failure { message: "invalid branch name '$branch': contains invalid characters\n\nBranch names cannot contain: spaces, ~, ^, :, ?, *, [, \\, @, {, }\nTry using: feature/my-branch, bugfix/issue-123, etc." }
+    }
+    let path = under(ws.repo.worktrees_dir, branch)
+    let existing = try { stat_target(path)? } catch {
+        e => fail Failure { message: "cannot access worktree path $path: ${e.kind.message()}" },
+    }
+    if existing.is_some() {
+        let head = git(path, ["rev-parse", "--abbrev-ref", "HEAD"])?
+        if !succeeded(head) {
+            fail Failure { message: "failed to resolve worktree branch in $path: ${head.stderr.trim()}" }
+        }
+        if head.stdout.trim() == branch {
+            out.say("✓ Reusing existing worktree: $path\n")
+            return
+        }
+        fail Failure {
+            message: """
+                worktree directory already exists but is not branch "$branch": $path
+
+                To fix this:
+                  • Choose a different branch name or path
+                  • Remove the existing directory: rm -rf $path
+                  • Or use: git worktree remove $path
+                """,
+        }
+    }
+    let repo = ws.repo.path.clone()
+    if ref_exists(repo, "refs/heads/$branch")? || ref_exists(repo, "refs/remotes/origin/$branch")? {
+        fail Failure {
+            message: """
+                branch '$branch' already exists
+
+                To fix this:
+                  • Use a different branch name
+                  • Or delete the existing branch if no longer needed
+                  • Use: git branch -D $branch (to delete locally)
+                  • Use: git push origin --delete $branch (to delete remotely)
+                """,
+        }
+    }
+    out.say("📝 Creating worktree for branch '$branch'...\n")
+    out.detail("Executing: git worktree add -b $branch $path\n")
+    let added = git(repo, ["worktree", "add", "-b", branch.clone(), path.clone()])?
+    if !succeeded(added) { fail add_failure(added.stderr) }
+    out.say("✓ Git worktree created successfully\n")
+    set_up_worktree(ws, branch, path)
+
+    print("✅ Successfully created worktree:\n   Branch: $branch\n   Path: $path\n")
+    let n = ws.config.files_to_copy.len()
+    if n > 0 {
+        print("   Files copied to worktree: $n configured item(s)\n")
+        if out.verbose { print("   From repository → To worktree: $repo → $path\n") }
+    } else {
+        print("   Files copied to worktree: None (no files configured)\n")
+    }
+    if out.quiet {
+        print("$path\n")
+    } else {
+        print("\n🚀 To start working:\n   cd $path\n\nNext steps:\n")
+        print("   • Make your changes\n")
+        print("   • Commit your work: git add . && git commit -m 'Your message'\n")
+        print("   • Push when ready: git push -u origin $branch\n")
+    }
+}
+
+/// Words what `git worktree add` refused.
+priv fn add_failure(stderr: str) -> Failure {
+    let (what, tips) = if stderr.contains("already exists") {
+        (": path already exists", "  • Remove the existing directory\n  • Use a different branch name\n  • Clean up with: git worktree prune")
+    } else if stderr.contains("is already checked out") {
+        (": branch already checked out", "  • Use a different branch name\n  • Switch to a different branch in existing worktree\n  • Remove the existing worktree first")
+    } else if stderr.contains("not a valid object name") {
+        (": invalid reference", "  • Ensure you're in a valid git repository\n  • Check that HEAD points to a valid commit\n  • Try: git status to check repository state")
+    } else {
+        ("", "  • Check git repository status: git status\n  • Ensure working directory is clean\n  • Verify branch name is valid\n  • Check available disk space")
+    }
+    Failure { message: "git worktree creation failed$what\n\nError details: $stderr\n\nTo fix this:\n$tips" }
+}
+
+/// Copies the configured files into the worktree at `path` and runs the `post_create` hooks.
+/// Problems are reported, not fatal.
+priv fn set_up_worktree(ws: Workspace, branch: str, path: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    ws.out.say("🔧 Setting up worktree $branch at $path\n")
+    copy_configured_files(ws, path)
+    if ws.config.post_create.len() == 0 {
+        ws.out.say("🪝 No post_create hooks configured\n")
+        return
+    }
+    try { run_hooks(ws, ws.config.post_create, path, "post_create")? } catch {
+        e => {
+            print("⚠️  Warning: Some post_create hooks failed\n")
+            if ws.out.verbose { print("Hook execution details: $e\n") }
+        },
+    }
+}
+
+/// `workie --list`.
+priv fn list_worktrees(out: Output, repo: Repo) needs { std.sys.Process, std.sys.Stdio } fails { Failure } {
+    let listed = git(repo.path, ["worktree", "list"])?
+    if !succeeded(listed) {
+        fail Failure {
+            message: """
+                git worktree list failed
+
+                Error details: ${listed.stderr}
+
+                To fix this:
+                  • Ensure you're in a valid git repository
+                  • Check git installation: git --version
+                  • Verify repository status: git status
+                """,
+        }
+    }
+    out.detail("Executing: git worktree list\n")
+    out.say("\n📋 Existing worktrees:\n")
+    if out.quiet { return }
+    let text = listed.stdout.trim()
+    print("$text\n")
+    if out.verbose { print("\nSummary: Found ${filled_lines(text).len()} worktree(s)\n") }
+}

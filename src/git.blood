@@ -1,0 +1,64 @@
+/// Running git.
+namespace workie
+
+/// Variables that would point git at another repository than the directory it runs in.
+priv const REPO_VARS: [str; 7] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+]
+
+priv fn selects_repo(key: str) -> bool {
+    for name in REPO_VARS {
+        if name == key { return true }
+    }
+    false
+}
+
+priv fn succeeded(out: std.sys.Output) -> bool {
+    out.status == std.sys.Exit.Code { code: 0 }
+}
+
+priv fn run_git(dir: str, args: Vec<str>, move env: Option<Vec<str>>) -> std.sys.Output needs { std.sys.Process } fails { Failure } {
+    let cmd = std.sys.command("git")
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, dir)
+    cmd.env = move env
+    try { std.sys.Process.run_status(cmd)? } catch {
+        e => fail Failure { message: "failed to run git ${std.text.join(args, " ")}: $e" },
+    }
+}
+
+/// Runs `git args` in `dir` (the working directory when empty). A nonzero exit is data.
+priv fn git(dir: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { Failure } {
+    run_git(dir, args, .None)?
+}
+
+/// Like [[git]], ignoring inherited variables that select another repository.
+priv fn git_isolated(dir: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { Failure } {
+    let env: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() {
+        if !selects_repo(key) { env.push("$key=$value") }
+    }
+    run_git(dir, args, .Some(move env))?
+}
+
+/// The trimmed output of `git rev-parse args` in `dir`, with [[git_isolated]]'s environment.
+priv fn rev_parse(dir: str, args: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { Failure } {
+    let words: Vec<str> = ["rev-parse"]
+    for a in args { words.push(a.clone()) }
+    let out = git_isolated(dir, words)?
+    if !succeeded(out) {
+        fail Failure { message: "git ${std.text.join(words, " ")} in $dir: ${out.stderr.trim()}" }
+    }
+    out.stdout.trim()
+}
+
+/// Whether `git show-ref` finds the full ref name `name`.
+priv fn ref_exists(dir: str, name: str) -> bool needs { std.sys.Process } fails { Failure } {
+    succeeded(git(dir, ["show-ref", "--verify", "--quiet", name.clone()])?)
+}

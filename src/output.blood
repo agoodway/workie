@@ -1,0 +1,45 @@
+/// Terminal output and the one error type every command fails with.
+namespace workie
+
+/// A failure worded for the person running the command.
+@derive(Eq)
+pub struct Failure { message: str }
+
+impl std.Show for Failure {
+    fn show(x: Self, mut s: str) { s.push(x.message) }
+}
+
+/// How much a command prints.
+@derive(Copy)
+pub struct Output {
+    verbose: bool = false,
+    quiet: bool = false,
+}
+
+/// Prints `text` whatever the output mode. A closed stdout doesn't stop the command.
+priv fn print(text: str) needs { std.sys.Stdio } {
+    let _ = (try std.sys.Stdio.write_out(text)).is_ok()
+}
+
+/// Prints `text` unless `--quiet`, marked when `--verbose`.
+pub fn Output.say(o: Output, text: str) needs { std.sys.Stdio } {
+    if o.quiet { return }
+    if o.verbose { print("VERBOSE: ") }
+    print(text)
+}
+
+/// Prints `text` only with `--verbose`.
+pub fn Output.detail(o: Output, text: str) needs { std.sys.Stdio } {
+    if o.verbose { o.say(text) }
+}
+
+/// `ns` as a person reads it: `12ms`, `3.050s`, `5m0s`.
+priv fn duration_text(ns: u64) -> str {
+    let ms = ns / 1_000_000
+    if ms < 1000 { return "${ms}ms" }
+    let secs = ms / 1000
+    if secs >= 60 { return "${secs / 60}m${secs % 60}s" }
+    let frac = ms % 1000
+    let pad = if frac < 10 { "00" } else if frac < 100 { "0" } else { "" }
+    "${secs}.${pad}${frac}s"
+}

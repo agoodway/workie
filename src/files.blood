@@ -1,0 +1,92 @@
+/// Copying the configured files into a worktree.
+namespace workie
+
+/// Copies one file, following links on both sides, so a linked `.env` stays a link in the worktree.
+priv fn copy_one(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.copy_file(std.sys.Fs.resolve(from)?, std.sys.Fs.resolve(to)?)?
+}
+
+/// Copies the directory `from` onto `to`, keeping each new directory's permission bits.
+priv fn copy_tree(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if stat_target(to)? is .None {
+        let mode = match stat_target(from)? {
+            .Some(st) => (st.mode & 0o777).to_u32(),
+            .None => 0o755,
+        }
+        std.sys.Fs.create_dir_mode(to, mode)?
+    }
+    let listing = std.sys.Fs.list_lossless(from)?
+    if listing.invalid.len() > 0 {
+        fail std.sys.IoError { kind: .Invalid, path: "$from holds a file name that is not UTF-8" }
+    }
+    for entry in listing.entries {
+        let source = under(from, entry.name)
+        let target = under(to, entry.name)
+        if entry.kind is .Dir { copy_tree(source, target)? } else { copy_one(source, target)? }
+    }
+}
+
+/// Copies `item` from `from` to `to`, creating the directories above it.
+priv fn copy_item(out: Output, item: str, from: str, to: str) needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    let found = try { stat_target(from)? } catch {
+        e => fail Failure { message: "Cannot access source $item at $from: ${e.kind.message()}" },
+    }
+    let .Some(st) = found else {
+        fail Failure { message: "Source file/directory not found: $item → Expected at: $from" }
+    }
+    let is_dir = st.kind is .Dir
+    let what = if is_dir { "directory" } else { "file" }
+    out.say(if is_dir { "   📁 Copying directory: $item\n" } else { "   📄 Copying file: $item\n" })
+    out.detail("     From → To: $from → $to\n")
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(to) ?? "/")?
+        if is_dir { copy_tree(from, to)? } else { copy_one(from, to)? }
+    } catch {
+        e => fail Failure { message: "Failed to copy $what $item from $from to $to: $e" },
+    }
+    out.say(if is_dir { "     ✓ Directory copied successfully\n" } else { "     ✓ File copied successfully\n" })
+}
+
+/// Copies every configured file into `worktree`. A file that can't be copied is reported and
+/// doesn't stop the rest.
+priv fn copy_configured_files(ws: Workspace, worktree: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let out = ws.out
+    let items = ws.config.files_to_copy.view_of()
+    if items.len() == 0 {
+        out.say("📂 No files configured to copy\n")
+        return
+    }
+    out.say("📂 Copying configured files to worktree...\n")
+    let copied: u64 = 0
+    let problems: Vec<str> = []
+    for item in items {
+        if item.trim() == "" {
+            print("⚠️  Warning: Skipping empty file/directory name in configuration\n")
+            continue
+        }
+        try {
+            copy_item(out, item, under(ws.repo.path, item), under(worktree, item))?
+            copied += 1
+        } catch {
+            e => {
+                print(if e.message.starts_with("Failed") { "❌ Error: $e\n" } else { "⚠️  Warning: $e\n" })
+                problems.push(e.message.clone())
+            },
+        }
+    }
+    if copied == items.len() {
+        out.say("✓ Successfully copied all $copied configured items\n")
+    } else if copied > 0 {
+        out.say("⚠️  Copied $copied out of ${items.len()} configured items (${problems.len()} failed)\n")
+    } else {
+        out.say("❌ Failed to copy any configured items\n")
+    }
+    if problems.len() > 0 && out.verbose {
+        print("\nCopy error summary:\n")
+        for i in 0..problems.len() { print("  ${i + 1}. ${problems[i]}\n") }
+        print("\nTo fix copy issues:\n")
+        print("  • Verify files/directories exist in the source repository\n")
+        print("  • Check file permissions\n")
+        print("  • Update your configuration file if paths have changed\n")
+    }
+}

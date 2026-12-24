@@ -1,27 +1,21 @@
 # Workie
 
-[![Go Version](https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat&logo=go)](https://golang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Go Report Card](https://goreportcard.com/badge/github.com/agoodway/workie)](https://goreportcard.com/report/github.com/agoodway/workie)
 [![GitHub release](https://img.shields.io/github/release/agoodway/workie.svg)](https://github.com/agoodway/workie/releases/latest)
 
 A developer CLI for Git worktree management.
 
 ## Install
 
-```bash
-go install github.com/agoodway/workie@latest
-```
-
-Or build from source:
+Download a binary for Linux (x86-64, arm64) or Apple Silicon Macs from the [latest release](https://github.com/agoodway/workie/releases/latest), or build from source:
 
 ```bash
 git clone https://github.com/agoodway/workie.git
 cd workie
-go build -o workie .
+make install   # to ~/.local/bin; set PREFIX to change it
 ```
 
-Requires Go 1.24+.
+Building needs [Blood](https://github.com/anomalyco/blood) 0.0.22 and Clang 16+ (on macOS, the Xcode Command Line Tools). Intel Macs and Windows are not supported.
 
 ## Commands
 

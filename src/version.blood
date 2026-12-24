@@ -1,0 +1,15 @@
+/// Version information. `make build` compiles a copy of this file with the values filled in.
+namespace workie
+
+priv const VERSION: str = "0.2.0"
+priv const COMMIT: str = "unknown"
+priv const BUILD_DATE: str = "unknown"
+
+priv fn version_text() -> str {
+    let text = "Workie - Git worktree management CLI\nVersion: $VERSION\n"
+    if COMMIT != "unknown" { text.push("Commit: $COMMIT\n") }
+    if BUILD_DATE != "unknown" { text.push("Built: $BUILD_DATE\n") }
+    text.push("\nA Git worktree manager for isolated development environments.\n")
+    text.push("Learn more: https://github.com/agoodway/workie\n")
+    text
+}

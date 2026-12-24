@@ -4,18 +4,17 @@ Workie manages Git worktrees. It creates a worktree for each branch, copies the 
 
 ## Install
 
-You need Git and Go 1.24+.
+You need Git.
+
+Download a binary for Linux (x86-64, arm64) or Apple Silicon Macs from the [latest release](https://github.com/agoodway/workie/releases/latest), or build from source:
 
 ```bash
-go install github.com/agoodway/workie@latest
+git clone https://github.com/agoodway/workie.git
+cd workie
+make install   # to ~/.local/bin; set PREFIX to change it
 ```
 
-To build from a clone instead:
-
-```bash
-make build
-./build/workie --help
-```
+Building needs [Blood](https://github.com/anomalyco/blood) 0.0.22 and Clang 16+ (on macOS, the Xcode Command Line Tools). Intel Macs and Windows are not supported.
 
 ## First worktree
 

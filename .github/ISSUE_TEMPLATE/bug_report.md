@@ -24,8 +24,7 @@ A clear and concise description of what you expected to happen.
 If applicable, add screenshots to help explain your problem.
 
 **Environment (please complete the following information):**
- - OS: [e.g. Ubuntu 20.04, macOS 12.0, Windows 10]
- - Go Version: [e.g. 1.21.0]
+ - OS: [e.g. Ubuntu 20.04, macOS 15.0]
  - Project Version: [e.g. v1.0.0]
 
 **Additional context**

@@ -1,0 +1,127 @@
+/// Workie: Git worktree management. This file holds the command line and its dispatch.
+namespace workie
+
+@derive(cli.Command)
+@cli.Command(
+    name: "workie",
+    about: "Workie - Git worktree management CLI\n\nCreates an isolated worktree for each branch beside your repository, copies the files you configure into it, and runs your hooks. Settings come from .workie.yaml or workie.yaml.",
+    after_help: "Examples:\n  workie init\n  workie begin feature/user-auth\n  workie begin feature/ci-pipeline --quiet\n  workie --list\n  workie finish feature/user-auth\n  workie finish feature/old-work --prune-branch --force\n\n  # Worktrees another tool created. The paths fall back to\n  # CODEX_SOURCE_TREE_PATH and CODEX_WORKTREE_PATH.\n  workie setup --source-tree-path /repo --worktree-path /path/to/worktree\n  workie cleanup --source-tree-path /repo --worktree-path /path/to/worktree",
+)
+pub struct Args {
+    @cli.Command(short: "c", value_name: "FILE", complete: "file", help: "Path to custom configuration file (default: .workie.yaml or workie.yaml)")
+    config: Option<str>,
+    @cli.Command(short: "v", help: "Enable verbose output with detailed information")
+    verbose: bool,
+    @cli.Command(short: "q", help: "Enable quiet mode with minimal output")
+    quiet: bool,
+    command: Command,
+}
+
+@derive(cli.Command)
+pub enum Command {
+    @cli.Command(root: true)
+    Top {
+        @cli.Command(short: "l", help: "List existing worktrees and exit")
+        list: bool,
+        @cli.Command(help: "Show version information and exit")
+        version: bool,
+    },
+    /// Begin working on a new branch by creating a worktree
+    ///
+    /// Creates the branch and its worktree in <repo>-worktrees/<branch>, copies the configured files into it, runs the post_create hooks, and lists all worktrees.
+    Begin {
+        @cli.Command(positional: true, value_name: "branch-name", help: "Branch to create (default: a name from the current time)")
+        branch: Option<str>,
+    },
+    /// Finish working on a branch by removing its worktree
+    ///
+    /// Runs the pre_remove hooks in the worktree, then removes it. The branch stays unless you pass --prune-branch.
+    Finish {
+        @cli.Command(positional: true, value_name: "branch-name", help: "Branch whose worktree to remove")
+        branch: str,
+        @cli.Command(short: "f", help: "Force removal even with uncommitted changes")
+        force: bool,
+        @cli.Command(short: "p", help: "Also delete the branch after removing worktree")
+        prune_branch: bool,
+    },
+    /// Set up an existing worktree (copy files and run post_create hooks)
+    ///
+    /// For a worktree another tool, such as Codex, already created. Doesn't create a worktree or branch.
+    Setup {
+        @cli.Command(positional: true, value_name: "branch-name", help: "Must match the worktree's checked-out branch (default: that branch)")
+        branch: Option<str>,
+        @cli.Command(value_name: "DIR", complete: "dir", help: "Path to the source git repository (or CODEX_SOURCE_TREE_PATH)")
+        source_tree_path: Option<str>,
+        @cli.Command(value_name: "DIR", complete: "dir", help: "Path to the existing worktree (or CODEX_WORKTREE_PATH)")
+        worktree_path: Option<str>,
+    },
+    /// Clean up an existing worktree (pre_remove hooks and dirty check, no removal)
+    ///
+    /// For a worktree another tool, such as Codex, will remove. Doesn't remove the worktree or its branch.
+    Cleanup {
+        @cli.Command(positional: true, value_name: "branch-name", help: "Must match the worktree's checked-out branch (default: that branch)")
+        branch: Option<str>,
+        @cli.Command(value_name: "DIR", complete: "dir", help: "Path to the source git repository (or CODEX_SOURCE_TREE_PATH)")
+        source_tree_path: Option<str>,
+        @cli.Command(value_name: "DIR", complete: "dir", help: "Path to the existing worktree (or CODEX_WORKTREE_PATH)")
+        worktree_path: Option<str>,
+        @cli.Command(short: "f", help: "Skip uncommitted-changes check (does not remove the worktree)")
+        force: bool,
+    },
+    /// Initialize a new .workie.yaml configuration file
+    Init {
+        @cli.Command(short: "f", help: "Overwrite existing configuration file")
+        force: bool,
+        @cli.Command(short: "o", value_name: "FILE", complete: "file", help: "Output file name", default: ".workie.yaml")
+        output: str,
+    },
+}
+
+/// `workie` without a command.
+priv fn top(out: Output, list: bool, version: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    if version {
+        print(version_text())
+    } else if out.verbose && out.quiet {
+        fail Failure { message: "cannot use both --verbose and --quiet flags together" }
+    } else if list {
+        list_worktrees(out, find_repo("")?)?
+    } else {
+        print(cli.help(cli.describe<Args>(""), cli.ROOT_CMD, .Long))
+    }
+}
+
+/// Runs the command `args` names, for the repository that holds `dir` (the working directory
+/// when empty).
+priv fn run(args: Args, dir: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    let out = Output { verbose: args.verbose, quiet: args.quiet }
+    let config = args.config.clone() ?? ""
+    match args.command {
+        .Top { list, version } => top(out, list, version)?,
+        .Begin { branch } => begin(out, config, dir, branch.clone() ?? "")?,
+        .Finish { branch, force, prune_branch } => finish(open_workspace(out, config, dir)?, branch, force, prune_branch)?,
+        .Setup { branch, source_tree_path, worktree_path } => setup(out, config, LinkedArgs {
+            branch: branch.clone() ?? "",
+            source_tree: source_tree_path.clone() ?? "",
+            worktree: worktree_path.clone() ?? "",
+        })?,
+        .Cleanup { branch, source_tree_path, worktree_path, force } => cleanup(out, config, LinkedArgs {
+            branch: branch.clone() ?? "",
+            source_tree: source_tree_path.clone() ?? "",
+            worktree: worktree_path.clone() ?? "",
+        }, force)?,
+        .Init { force, output } => init(out, output, force)?,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = try { cli.try_parse_env_as<Args>("", "")? } catch {
+        // Every failure exits 1, a bad command line included.
+        u => return if cli.report(u) == 0 { 0 } else { 1 },
+    }
+    try { run(args, "")?; 0 } catch {
+        e => {
+            std.sys.Stdio.eprintln("❌ Error: $e")
+            1
+        },
+    }
+}

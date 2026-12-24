@@ -1,0 +1,80 @@
+namespace workie
+
+priv fn config_error(text: str) -> str {
+    try { let _ = parse_config(text)?; "" } catch { e => e.message }
+}
+
+test "config reads files, hooks and the timeout, and ignores unknown keys" {
+    let config = parse_config("""
+        files_to_copy:
+          - .env.example
+          - config/
+        hooks:
+          post_create:
+            - "echo 'Setup complete'"
+            - npm install
+          pre_remove: [npm run cleanup]
+          timeout_minutes: 10
+        other: 1
+        """)?
+    assert config == Config {
+        files_to_copy: [".env.example", "config/"],
+        post_create: ["echo 'Setup complete'", "npm install"],
+        pre_remove: ["npm run cleanup"],
+        timeout_minutes: 10,
+    }
+}
+
+test "an empty config or empty settings mean the defaults" {
+    for text in ["", "# only a comment\n", "files_to_copy:\nhooks:\n", "hooks:\n  post_create:\n  timeout_minutes: 0\n"] {
+        assert parse_config(text)? == Config {}
+    }
+}
+
+test "config follows aliases and merge keys, with a direct key winning" {
+    let config = parse_config("""
+        base: &base
+          post_create: [from base]
+          pre_remove: [from base]
+        files: &files [.env, ~]
+        files_to_copy: *files
+        hooks:
+          <<: *base
+          pre_remove: [direct]
+        """)?
+    assert config.files_to_copy == [".env"]
+    assert config.post_create == ["from base"]
+    assert config.pre_remove == ["direct"]
+}
+
+test "config refuses broken YAML, repeated keys and settings of the wrong type" {
+    assert config_error("a: [[[") != ""
+    assert config_error("files_to_copy: [a]\nfiles_to_copy: [b]\n") != ""
+    assert config_error("just text") != ""
+    assert config_error("files_to_copy: .env") == "files_to_copy must be a list"
+    assert config_error("files_to_copy: [[a]]") == "every entry in files_to_copy must be text"
+    assert config_error("hooks: [a]") != ""
+    assert config_error("hooks:\n  timeout_minutes: soon\n") == "timeout_minutes must be a whole number"
+}
+
+test "the first directory's config wins, and .workie.yaml beats workie.yaml" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/repo")?
+        std.sys.Fs.make_dir_all("/cwd")?
+        assert load_config("", ["/repo", "/cwd"])? == Config {}
+        std.sys.write_text("/cwd/.workie.yaml", "files_to_copy: [cwd]")?
+        assert load_config("", ["/repo", "/cwd"])?.files_to_copy == ["cwd"]
+        std.sys.write_text("/repo/workie.yaml", "files_to_copy: [plain]")?
+        assert load_config("", ["/repo", "/cwd"])?.files_to_copy == ["plain"]
+        std.sys.write_text("/repo/.workie.yaml", "files_to_copy: [dotted]")?
+        let config = load_config("", ["/repo", "/cwd"])?
+        assert config.files_to_copy == ["dotted"] && config.loaded_from == "/repo/.workie.yaml"
+        assert load_config("/cwd/.workie.yaml", ["/repo"])?.files_to_copy == ["cwd"]
+        let missing = try { let _ = load_config("/nope.yaml", ["/repo"])?; "" } catch { e => e.message }
+        assert missing.contains("custom config file not found: /nope.yaml")
+    }
+}
+
+test "the starter config is valid" {
+    assert parse_config(STARTER_CONFIG)?.files_to_copy == [".env.example"]
+}

@@ -1,0 +1,132 @@
+/// Removing a worktree.
+namespace workie
+
+/// How a command words the steps before a worktree goes away.
+priv struct CleanupWords {
+    running: str,
+    hooks_failed: str,
+    /// The failure for a worktree that isn't clean: `<blocked>: <reason>`, then `tips`.
+    blocked: str,
+    tips: str,
+}
+
+/// Runs the `pre_remove` hooks in the worktree at `path`, then refuses one with uncommitted
+/// changes unless `force`. Failed hooks are only reported.
+priv fn prepare_cleanup(ws: Workspace, path: str, force: bool, words: CleanupWords) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    if !present(path) {
+        fail Failure {
+            message: """
+                worktree not found: $path
+
+                To fix this:
+                  • Check the branch name is correct
+                  • Use 'workie --list' to see available worktrees
+                  • Verify the worktree hasn't already been removed
+                """,
+        }
+    }
+    if ws.config.pre_remove.len() > 0 {
+        if !ws.out.quiet { print("${words.running}\n") }
+        try { run_hooks(ws, ws.config.pre_remove, path, "pre_remove")? } catch {
+            e => {
+                print("${words.hooks_failed}\n")
+                if ws.out.verbose { print("Hook execution details: $e\n") }
+            },
+        }
+    } else if ws.out.verbose {
+        print("🪝 No pre_remove hooks configured\n")
+    }
+    if force { return }
+    try { check_clean(path)? } catch {
+        e => fail Failure { message: "${words.blocked}: $e\n\nTo fix this:\n${words.tips}" },
+    }
+}
+
+/// Fails when the worktree at `path` has uncommitted changes. A directory git no longer knows is clean.
+priv fn check_clean(path: str) needs { std.sys.Process } fails { Failure } {
+    let status = git(path, ["status", "--porcelain"])?
+    if !succeeded(status) {
+        if status.stderr.contains("not a git repository") { return }
+        fail Failure { message: "failed to check worktree status: ${status.stderr}" }
+    }
+    if status.stdout.trim() != "" { fail Failure { message: "worktree has uncommitted changes" } }
+}
+
+/// `workie finish`.
+priv fn finish(ws: Workspace, branch: str, force: bool, prune_branch: bool) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    if branch.trim() == "" { fail Failure { message: "branch name cannot be empty" } }
+    let quiet = ws.out.quiet
+    let path = under(ws.repo.worktrees_dir, branch)
+    prepare_cleanup(ws, path, force, CleanupWords {
+        running: "🪝 Running pre_remove hooks before removal...",
+        hooks_failed: "⚠️  Warning: Some pre_remove hooks failed, but worktree removal will continue",
+        blocked: "worktree removal blocked",
+        tips: "  • Commit or stash your changes\n  • Use --force to remove anyway (will lose uncommitted changes)",
+    })?
+    if !quiet {
+        print("🗑️  Finishing work on: $branch\n")
+        if ws.out.verbose { print("Worktree path: $path\n") }
+    }
+    remove_worktree(ws, path, force)?
+    if !quiet { print("✓ Worktree removed successfully\n") }
+    if prune_branch {
+        try {
+            if delete_branch(ws, branch, force)? && !quiet { print("✓ Branch '$branch' removed successfully\n") }
+        } catch {
+            e => print("⚠️  Warning: Failed to remove branch: $e\nYou can manually remove it with: git branch -D $branch\n"),
+        }
+    }
+    if !quiet {
+        print("\n✅ Finished with: $branch\n")
+        if !prune_branch {
+            print("\n💡 Tip: The branch '$branch' still exists. Use --prune-branch to delete it next time.\n")
+        }
+    }
+}
+
+priv fn remove_worktree(ws: Workspace, path: str, force: bool) needs { std.sys.Process, std.sys.Stdio } fails { Failure } {
+    let args: Vec<str> = ["worktree", "remove"]
+    if force { args.push("--force") }
+    args.push(path.clone())
+    if ws.out.verbose { print("Executing: git ${std.text.join(args, " ")}\n") }
+    let removed = git(ws.repo.path, args)?
+    if succeeded(removed) { return }
+    let stderr = removed.stderr.clone()
+    let (what, tips) = if stderr.contains("contains modified or untracked files") {
+        (": worktree contains uncommitted changes", "  • Commit your changes: git add . && git commit -m 'Your message'\n  • Stash your changes: git stash\n  • Use --force to remove anyway (will lose changes)")
+    } else if stderr.contains("not a working tree") {
+        (": path is not a valid worktree", "  • Check the path is correct\n  • Use 'git worktree list' to see valid worktrees")
+    } else {
+        ("", "  • Check git repository status\n  • Ensure the worktree path is valid\n  • Try using --force if appropriate")
+    }
+    fail Failure { message: "git worktree remove failed$what\n\nError details: $stderr\n\nTo fix this:\n$tips" }
+}
+
+/// Deletes the local branch, unmerged work included when `force`. Returns whether it existed.
+priv fn delete_branch(ws: Workspace, branch: str, force: bool) -> bool needs { std.sys.Process, std.sys.Stdio } fails { Failure } {
+    let repo = ws.repo.path.clone()
+    if !ref_exists(repo, "refs/heads/$branch")? {
+        if ws.out.verbose { print("Branch '$branch' doesn't exist locally, skipping deletion\n") }
+        return false
+    }
+    let args: Vec<str> = ["branch", if force { "-D" } else { "-d" }, branch.clone()]
+    if ws.out.verbose { print("Executing: git ${std.text.join(args, " ")}\n") }
+    let deleted = git(repo, args)?
+    if succeeded(deleted) { return true }
+    let stderr = deleted.stderr.clone()
+    if stderr.contains("not fully merged") {
+        fail Failure {
+            message: """
+                branch removal failed: branch '$branch' is not fully merged
+
+                Error details: $stderr
+
+                To fix this:
+                  • Merge the branch first: git checkout main && git merge $branch
+                  • Use --force to delete anyway (will lose unmerged changes)
+                  • Or finish the worktree without --prune-branch
+                """,
+        }
+    }
+    fail Failure { message: "branch removal failed\n\nError details: $stderr\n\nTo fix this:\n  • Check if branch is merged\n  • Use --force to force deletion\n  • Verify branch name is correct" }
+}

@@ -1,0 +1,245 @@
+/// Running the `post_create` and `pre_remove` hooks.
+namespace workie
+
+priv enum HookEnd {
+    Exited { code: u64 },
+    TimedOut,
+    /// The command never ran.
+    NotStarted { why: str },
+}
+
+priv struct HookResult {
+    index: u64,
+    command: str,
+    end: HookEnd,
+    stdout: str = "",
+    stderr: str = "",
+    ns: u64 = 0,
+}
+
+priv fn HookResult.ok(r: HookResult) -> bool {
+    r.end is .Exited { code } && code == 0
+}
+
+priv fn HookResult.icon(r: HookResult) -> str {
+    if r.ok() { "✅" } else if r.end is .TimedOut { "⏰" } else { "❌" }
+}
+
+/// Why the hook failed.
+priv fn HookResult.why(r: HookResult) -> str {
+    match r.end {
+        .Exited { code } => "exit status $code",
+        .TimedOut => "command timed out after ${duration_text(r.ns)}",
+        .NotStarted { why } => why.clone(),
+    }
+}
+
+/// The exit code a shell would report.
+priv fn HookResult.code(r: HookResult) -> u64 {
+    match r.end {
+        .Exited { code } => code,
+        .TimedOut => 124,
+        .NotStarted { .. } => 127,
+    }
+}
+
+/// `command` through `sh` when it uses shell syntax, else split on spaces and run directly.
+priv fn hook_command(command: str) -> std.sys.Command {
+    let shell: str = "|&;<>()$`{}*?[]~"
+    let needs_shell = command.find_byte_from(0, { b => shell.contains(std.text.from_scalar(b.to_u32())) }).is_some()
+    if needs_shell {
+        let cmd = std.sys.command("sh")
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, command)
+        return cmd
+    }
+    let words = command.split_whitespace()
+    let cmd = std.sys.command(words[0])
+    for i in 1..words.len() { std.sys.arg(mut cmd, words[i]) }
+    cmd
+}
+
+/// Runs one hook in `dir`. It stays in the terminal's process group, so Ctrl-C stops it too.
+priv fn run_hook(index: u64, command: str, dir: str, limit_ns: u64) -> HookResult needs { std.sys.Clock, std.sys.Process } {
+    let cmd = hook_command(command)
+    std.sys.in_dir(mut cmd, dir)
+    // A little past the hook's own limit, so what it printed can still be read when that runs out.
+    std.sys.timeout(mut cmd, limit_ns + 1_000_000_000)
+    let options = std.sys.SpawnOptions { stdin: .Null, own_group: false, ..std.sys.SpawnOptions.piped() }
+    let started = std.sys.Clock.now()
+    try {
+        let child = std.sys.spawn_io(cmd, options)?
+        if (child.wait_within(limit_ns) ?? .None) is .None {
+            let errors = std.bytes.Bytes.new()
+            let _ = child.read_stderr_within(mut errors, 0) ?? 0
+            child.abort()
+            let stderr = std.text.from_utf8_lossy(errors).trim()
+            return HookResult { index, command: command.clone(), end: .TimedOut, stderr, ns: limit_ns }
+        }
+        // `cmd`'s timeout still applies: a process the hook left behind can hold its output open.
+        let done = child.close()?
+        let code: u64 = match done.status {
+            .Code { code } => code.to_u64(),
+            .Signal { number } => 128 + number.to_u64(),
+            .Unknown => 1,
+        }
+        HookResult {
+            index,
+            command: command.clone(),
+            end: .Exited { code },
+            stdout: done.stdout.trim(),
+            stderr: done.stderr.trim(),
+            ns: std.sys.Clock.now() - started,
+        }
+    } catch {
+        e => if e.kind is .TimedOut {
+            HookResult { index, command: command.clone(), end: .TimedOut, ns: limit_ns }
+        } else {
+            HookResult { index, command: command.clone(), end: .NotStarted { why: "$e" }, ns: std.sys.Clock.now() - started }
+        },
+    }
+}
+
+/// Runs `hooks` in order in `dir`. A failed hook doesn't stop the next one; only a run where
+/// every hook failed is a failure.
+priv fn run_hooks(ws: Workspace, hooks: Vec<str>, dir: str, kind: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Failure } {
+    let out = ws.out
+    let limit_ns = ws.config.timeout_minutes * 60_000_000_000
+    let total = hooks.len()
+    out.say("🪝 Executing $kind hooks ($total commands)...\n")
+    out.detail("Working directory: $dir\n")
+    out.detail("Hook timeout: ${duration_text(limit_ns)}\n")
+    if !present(dir) {
+        fail Failure { message: "hook execution failed: working directory does not exist: $dir" }
+    }
+    let results: Vec<HookResult> = []
+    let started = std.sys.Clock.now()
+    for i in 0..total {
+        let command = hooks[i].trim()
+        if command == "" {
+            out.say("   ⚠️  Warning: Skipping empty hook command at position ${i + 1}\n")
+            continue
+        }
+        out.say("\n   [${i + 1}/$total] 🔄 Running: $command\n")
+        out.detail("      Directory: $dir\n")
+        out.detail("      Timeout: ${duration_text(limit_ns)}\n")
+        let result = run_hook(i + 1, command, dir, limit_ns)
+        show_result(out, result)
+        if !out.verbose && !out.quiet { show_progress(i + 1, total) }
+        results.push(move result)
+    }
+    show_summary(out, results, total, dir, kind, std.sys.Clock.now() - started)
+    let passed = count_ok(results)
+    if passed == 0 && results.len() > 0 {
+        fail Failure { message: "all $kind hooks failed to execute - see above for details" }
+    }
+}
+
+priv fn count_ok(results: Vec<HookResult>) -> u64 {
+    let n: u64 = 0
+    for r in results {
+        if r.ok() { n += 1 }
+    }
+    n
+}
+
+priv fn show_progress(done: u64, total: u64) needs { std.sys.Stdio } {
+    let percent = done * 100 / total
+    let bars = percent / 5
+    let end = if done == total { "\n" } else { "" }
+    print("\r   Progress: [${"█".repeat(bars)}${"░".repeat(20 - bars)}] $percent% ($done/$total)$end")
+}
+
+/// The lines of `text` that hold something.
+priv fn filled_lines(text: str) -> Vec<str> {
+    [line.clone() for line in text.split("\n") if line.trim() != ""]
+}
+
+priv fn show_result(out: Output, r: HookResult) needs { std.sys.Stdio } {
+    if r.ok() {
+        out.say("      ✅ Success (duration: ${duration_text(r.ns)})\n")
+        if out.verbose {
+            for line in filled_lines(r.stdout) { out.say("         stdout: $line\n") }
+        }
+        return
+    }
+    if r.end is .TimedOut {
+        out.say("      ⏰ Timed out after ${duration_text(r.ns)}\n")
+    } else {
+        out.say("      ❌ Failed (exit code: ${r.code()}, duration: ${duration_text(r.ns)})\n")
+    }
+    out.detail("         error: ${r.why()}\n")
+    let errors = filled_lines(r.stderr)
+    if out.verbose {
+        for line in errors { out.say("         stderr: $line\n") }
+    } else {
+        if errors.len() > 0 { out.say("         error: ${errors[0].trim()}\n") }
+        if hint(r) is .Some(text) { out.say("         💡 Hint: $text\n") }
+    }
+}
+
+/// Advice for the common ways a hook fails.
+priv fn hint(r: HookResult) -> Option<str> {
+    let errors = r.stderr.lower()
+    let command = r.command.lower()
+    let code = r.code()
+    if code == 127 || errors.contains("command not found") {
+        .Some("Command not found. Check if it's installed and in PATH")
+    } else if code == 126 || errors.contains("permission denied") {
+        .Some("Permission denied. Check file permissions (chmod +x)")
+    } else if r.end is .TimedOut {
+        .Some("Command timed out. Consider breaking into smaller steps")
+    } else if code == 1 && command.contains("npm") {
+        .Some("NPM error. Try 'npm install' or check package.json")
+    } else if command.contains("docker") {
+        .Some("Docker error. Check if Docker is running")
+    } else {
+        .None
+    }
+}
+
+priv fn show_summary(out: Output, results: Vec<HookResult>, total: u64, dir: str, kind: str, ns: u64) needs { std.sys.Stdio } {
+    if out.quiet { return }
+    let ran = results.len()
+    let passed = count_ok(results)
+    let failed = ran - passed
+    let rate = if ran > 0 { passed * 100 / ran } else { 0 }
+    print("\n")
+    out.say("📊 Hook Execution Summary for $kind:\n")
+    out.say("   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n")
+    out.say("   📈 Statistics:\n")
+    out.say("      • Total hooks: $total\n")
+    out.say("      • Executed: $ran\n")
+    if total > ran { out.say("      • Skipped: ${total - ran}\n") }
+    out.say("      • Successful: $passed (✅)\n")
+    if failed > 0 { out.say("      • Failed: $failed (❌)\n") }
+    out.say("      • Success rate: $rate%\n")
+    out.say("      • Total duration: ${duration_text(ns)}\n")
+    print("\n")
+    if failed == 0 && passed > 0 {
+        out.say("✅ All $kind hooks executed successfully!\n")
+    } else if passed > 0 {
+        out.say("⚠️  $kind hooks completed with mixed results\n")
+    } else if failed > 0 {
+        out.say("❌ All executed $kind hooks failed\n")
+    }
+    if out.verbose && ran > 0 {
+        print("\n")
+        out.say("📝 Detailed Results:\n")
+        for r in results {
+            out.say("   [${r.index}] ${r.icon()} ${r.command} (duration: ${duration_text(r.ns)})\n")
+            if !r.ok() { out.say("       Error: ${r.why()}\n") }
+        }
+    }
+    if failed > 0 {
+        print("\n")
+        out.say("🔧 Troubleshooting Failed Hooks:\n")
+        out.say("   • Run with --verbose to see detailed error messages\n")
+        out.say("   • Test commands manually in: $dir\n")
+        out.say("   • Check that all required tools are installed\n")
+        out.say("   • Verify file permissions for scripts\n")
+        out.say("   • Use absolute paths if relative paths fail\n")
+        out.say("   • Consider increasing timeout for long-running commands\n")
+    }
+    print("\n")
+}
