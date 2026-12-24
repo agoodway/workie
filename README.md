@@ -7,7 +7,32 @@ A developer CLI for Git worktree management.
 
 ## Install
 
-Download a binary for Linux (x86-64, arm64) or Apple Silicon Macs from the [latest release](https://github.com/agoodway/workie/releases/latest), or build from source:
+You need Git. Set `asset` to the binary for your machine, then download it to `~/.local/bin`:
+
+| Machine | `asset` | Needs |
+|------|-------------|-------------|
+| Apple Silicon Mac | `workie-darwin-arm64` | macOS 15+ |
+| Linux x86-64 | `workie-linux-amd64` | glibc 2.34+ (Ubuntu 22.04, Debian 12) |
+| Linux arm64 | `workie-linux-arm64` | glibc 2.34+ (Ubuntu 22.04, Debian 12) |
+
+```bash
+asset=workie-linux-amd64
+mkdir -p ~/.local/bin
+curl -fL -o ~/.local/bin/workie "https://github.com/agoodway/workie/releases/latest/download/$asset"
+chmod +x ~/.local/bin/workie
+~/.local/bin/workie --version
+```
+
+Add `~/.local/bin` to your `PATH` if it isn't there already. Every [release](https://github.com/agoodway/workie/releases/latest) also has a `checksums.txt` with SHA-256 checksums.
+
+The Mac binary isn't notarized, so macOS blocks it if you download it in a browser. Use the `curl` command above, or clear the block on the downloaded file:
+
+```bash
+xattr -d com.apple.quarantine ~/Downloads/workie-darwin-arm64
+chmod +x ~/Downloads/workie-darwin-arm64
+```
+
+### Build from source
 
 ```bash
 git clone https://github.com/agoodway/workie.git
