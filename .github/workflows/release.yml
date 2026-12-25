@@ -54,6 +54,12 @@ jobs:
       contents: write
 
     steps:
+    - uses: actions/checkout@v4
+
+    # Fails, so nothing is published, when CHANGELOG.md has no section for this tag.
+    - name: Get release notes
+      run: make -s release-notes VERSION="$GITHUB_REF_NAME" > release-notes.md
+
     - uses: actions/download-artifact@v4
       with:
         path: dist
@@ -68,6 +74,6 @@ jobs:
         files: |
           dist/workie-*
           dist/checksums.txt
-        generate_release_notes: true
+        body_path: release-notes.md
         draft: false
         prerelease: false

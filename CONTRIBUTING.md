@@ -9,6 +9,7 @@ Thank you for your interest in contributing to Workie! We welcome contributions 
 - [Code Style Guidelines](#code-style-guidelines)
 - [Running Tests](#running-tests)
 - [Pull Request Process](#pull-request-process)
+- [Releasing](#releasing)
 - [Issue Reporting Guidelines](#issue-reporting-guidelines)
 - [Code of Conduct](#code-of-conduct)
 - [Additional Resources](#additional-resources)
@@ -95,6 +96,7 @@ Before you begin contributing, please:
 - `make check` - Check types, ownership and lints
 - `make install` - Install the binary to `~/.local/bin`
 - `make version` - Show version information
+- `make release-notes VERSION=v0.2.0` - Print that version's section of `CHANGELOG.md`
 
 ## Code Style Guidelines
 
@@ -169,7 +171,7 @@ Most tests in `src/workie_tests.blood` run a whole command against a real Git re
 
 - ✅ **Tests pass** - All existing and new tests must pass
 - ✅ **Checks pass** - Run `make check`
-- ✅ **Documentation updated** - Update README.md if needed
+- ✅ **Documentation updated** - Update README.md if needed, and add changes users will notice under `Unreleased` in CHANGELOG.md
 - ✅ **Tests included** - New features must include tests
 - ✅ **Commit messages** - Use conventional commit format
 - ✅ **No breaking changes** - Unless discussed in an issue first
@@ -222,6 +224,22 @@ When creating a PR, please include:
 2. **Code review** - At least one maintainer will review
 3. **Address feedback** - Make requested changes
 4. **Final approval** - Maintainer approves and merges
+
+## Releasing
+
+Pushing a version tag publishes a public release, with that version's section of `CHANGELOG.md` as its notes. For version 0.3.0:
+
+1. In `CHANGELOG.md`, add a `## 0.3.0 - YYYY-MM-DD` heading below `## Unreleased`, so the unreleased changes fall under it.
+2. Set the version in `package.blood` and `src/version.blood`.
+3. Preview the notes with `make release-notes VERSION=v0.3.0`.
+4. Commit, push to `main` and wait for CI to pass.
+5. Tag that commit and push the tag:
+   ```bash
+   git tag -a v0.3.0 -m v0.3.0
+   git push origin v0.3.0
+   ```
+
+The workflow publishes nothing if a test or build fails, or if the changelog has no notes for the tag.
 
 ## Issue Reporting Guidelines
 

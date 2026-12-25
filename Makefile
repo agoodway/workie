@@ -1,4 +1,4 @@
-.PHONY: deps build install clean test check help version dev
+.PHONY: deps build install clean test check help version release-notes dev
 
 # Variables
 BINARY_NAME=workie
@@ -53,6 +53,12 @@ version: ## Show version information that would be built
 	@echo "Version: $(VERSION)"
 	@echo "Commit: $(COMMIT)"
 	@echo "Build Date: $(BUILD_DATE)"
+
+release-notes: ## Print the CHANGELOG.md section for VERSION, such as VERSION=v0.2.0
+	@awk -v version="$(VERSION:v%=%)" ' \
+		/^## / { found = ($$2 == version); next } \
+		found { print; if (NF) printed = 1 } \
+		END { if (!printed) { print "CHANGELOG.md has no notes for " version > "/dev/stderr"; exit 1 } }' CHANGELOG.md
 
 dev: build ## Build and show the help
 	./$(BUILD_DIR)/$(BINARY_NAME) --help
